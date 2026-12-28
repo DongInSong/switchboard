@@ -369,8 +369,18 @@ async function main() {
     check("영역 선택 머리줄", ((await page.locator("switchboard-ui .sb-name").textContent()) ?? "").startsWith("영역 "));
     await waitFor(() => readdirSync(capRoot).length === before + 1, 10000);
     const newest = join(capRoot, readdirSync(capRoot).sort().at(-1));
-    const json2 = readFileSync(join(newest, "capture.json"), "utf8");
-    const c2 = JSON.parse(json2);
+    // 데몬은 폴더를 먼저 만들고 파일을 쓴다: 다 써질 때까지
+    let json2 = "";
+    let c2 = null;
+    await waitFor(() => {
+      try {
+        json2 = readFileSync(join(newest, "capture.json"), "utf8");
+        c2 = JSON.parse(json2);
+        return true;
+      } catch {
+        return false;
+      }
+    }, 10000);
     check("영역 안 요소들", c2.selection.mode === "region" && c2.selection.others.length >= 3, `others ${c2.selection.others.length}`);
     check("입력값·비밀번호 미수집", !json2.includes("hunter2") && !json2.includes("me@example.com"));
 
@@ -654,6 +664,66 @@ async function main() {
     const nImg = await waitFor(() => panel.evaluate(() => document.querySelector(".hshot")?.naturalWidth || null), 8000).catch(() => null);
     check("Native: 기록 썸네일(바이너리 응답)", Boolean(nImg), `${nImg}px`);
     await panel.getByRole("button", { name: "세션" }).click();
+
+    // ---- 9b. 전달 방식: 즉시 전달(alt+m)이면 작업 중인 세션에 바로 넣고(세션 대기열), 작업 도중 합쳐져 같은 턴의 답을 받는다
+    await page.bringToFront();
+    writeFileSync(control, JSON.stringify({ dialog: false, turnMs: 7000 }));
+    const fakeStatus = () => JSON.parse(readFileSync(agentsFile, "utf8")).find((a) => a.name === "fake-e2e")?.status;
+    const openPop = async (text) => {
+      await startPick();
+      await page.mouse.move(cx, cy, { steps: 2 });
+      await page.mouse.click(cx, cy);
+      const pop = page.locator("switchboard-ui .sb-pop");
+      await pop.waitFor();
+      await waitFor(async () => ((await pop.locator(".sb-current").textContent()) ?? "").includes("fake-e2e"), 15000);
+      await pop.locator(".sb-text").fill(text);
+      await waitFor(async () => !(await pop.locator(".sb-send").isDisabled()), 10000);
+      return pop;
+    };
+    const qBefore = fakeEntries().length;
+    const popW = await openPop("오래 걸리는 작업");
+    await popW.locator(".sb-text").press("Control+Enter");
+    await waitFor(() => fakeEntries().length === qBefore + 1 && fakeStatus() === "busy", 15000).catch(() => null);
+    const popQ = await openPop("작업 중에 이것도");
+    await waitFor(async () => ((await popQ.locator(".sb-current").textContent()) ?? "").includes("작업 중"), 5000).catch(() => null);
+    const modeKey = popQ.locator(".sb-mode-key");
+    const sendQ = popQ.locator(".sb-send");
+    const modeAndSend = async () => `${((await modeKey.textContent()) ?? "").trim()} / ${((await sendQ.textContent()) ?? "").trim()}`;
+    const m1 = await modeAndSend();
+    check("전달 방식 기본: 완료 후 → 작업 중 세션은 예약", m1.includes("완료 후") && m1.includes("/ 예약"), m1);
+    await popQ.locator(".sb-text").press("Alt+m");
+    await waitFor(async () => (await modeAndSend()).includes("즉시 전달"), 3000).catch(() => null);
+    const m2 = await modeAndSend();
+    check("alt+m 즉시 전달 → 작업 중이어도 보내기", m2.includes("즉시 전달") && m2.includes("/ 보내기"), m2);
+    await popQ.locator(".sb-text").press("Control+Enter");
+    await waitFor(() => fakeEntries().length === qBefore + 2, 8000).catch(() => null);
+    const qEntry = fakeEntries()[qBefore + 1];
+    check(
+      "즉시 전달: 앞 작업이 끝나기 전에 세션 대기열로",
+      qEntry?.queued === true && /^\[switchboard #\d+\] 작업 중에 이것도/.test(qEntry.text) && fakeStatus() === "busy",
+      JSON.stringify({ queued: qEntry?.queued, status: fakeStatus(), text: qEntry?.text.split("\n")[0] }),
+    );
+    const idOf = (e) => /#(\d+)\]/.exec(e?.text ?? "")?.[1] ?? "?";
+    const chipW = page.locator("switchboard-ui .sb-chip", { hasText: `#${idOf(fakeEntries()[qBefore])}fake-e2e` });
+    const chipQ = page.locator("switchboard-ui .sb-chip", { hasText: `#${idOf(qEntry)}fake-e2e` });
+    await waitFor(async () => ((await chipQ.textContent()) ?? "").includes("완료") && ((await chipW.textContent()) ?? "").includes("완료"), 20000).catch(() => null);
+    await chipQ.click();
+    const qReply = (await waitFor(async () => (await chipQ.locator(".sb-reply").textContent()) || null, 5000).catch(() => "")) ?? "";
+    check("즉시 전달: 합쳐진 턴이 끝나면 완료 + 그 턴의 최종 답변", qReply.includes("Also handled 1 queued message(s).") && ((await chipW.textContent()) ?? "").includes("완료"), qReply.slice(-50));
+    const chipMode = chipQ.locator(".sb-mode-key");
+    check("칩도 같은 전달 방식", ((await chipMode.textContent()) ?? "").includes("즉시 전달"), (await chipMode.textContent()) ?? "");
+    // 사이드 패널 설정에서 되돌리면 열린 칩에도 바로 반영
+    await panel.bringToFront();
+    await panel.getByRole("button", { name: "설정" }).click();
+    const seg = panel.getByRole("group", { name: "전달 방식" });
+    // 설정 탭은 저장된 값을 비동기로 읽는다
+    const pressedNow = await waitFor(async () => ((await seg.getByRole("button", { name: "즉시 전달" }).getAttribute("aria-pressed")) === "true" ? "true" : null), 3000).catch(() => "false");
+    await seg.getByRole("button", { name: "완료 후" }).click();
+    await page.bringToFront();
+    await waitFor(async () => ((await chipMode.textContent()) ?? "").includes("완료 후"), 3000).catch(() => null);
+    check("설정의 전달 방식 = 팝업에서 고른 것, 바꾸면 칩에도 반영", pressedNow === "true" && ((await chipMode.textContent()) ?? "").includes("완료 후"), `${pressedNow} / ${await chipMode.textContent()}`);
+    await chipQ.locator(".sb-follow").press("Escape");
+    writeFileSync(control, JSON.stringify({ dialog: false }));
 
     // ---- 10. 언어: 설정에서 English → 사이드 패널·페이지 팝업·프롬프트가 영어로
     await panel.bringToFront();

@@ -125,7 +125,7 @@ class FakeWorld {
     pid === 500 ? { pid: 500, comm: "claude", ppid: 400, startTime: "777" } : pid === 400 ? { pid: 400, comm: "bash", ppid: 1, startTime: "1" } : null;
 }
 
-const FAST = { pasteDelayMs: 2, pasteVisibleMs: 30, verifyTimeoutMs: 200, verifyPollMs: 5, waitPollMs: 20, goneGraceMs: 60 };
+const FAST = { pasteDelayMs: 2, pasteVisibleMs: 30, verifyTimeoutMs: 200, verifyPollMs: 5, waitPollMs: 20, goneGraceMs: 60, settleGraceMs: 400 };
 
 let store: Store;
 let world: FakeWorld;
@@ -314,6 +314,100 @@ describe("Dispatcher", () => {
       const d = dispatcher.enqueue(id, world.session(), "wait-idle", `[switchboard #${id}]`);
       await until(() => store.getDispatch(d.id)?.waitReason === "busy");
       await new Promise((r) => setTimeout(r, 60));
+      expect(world.submitted).toEqual([]);
+      dispatcher.cancel(d.id);
+    });
+  });
+
+  describe("즉시 전달(now): 작업 중이어도 넣는다 (실측 2.1.318)", () => {
+    /** 작업 중인 세션: Enter를 받으면 입력칸이 비고(대기열에 올라감) 레지스트리는 계속 busy. */
+    function queueWorld() {
+      world.tmux.enter = async () => {
+        if (!world.enterWorks) return true;
+        world.submitted.push(world.input);
+        world.input = "";
+        return true;
+      };
+      world.activity.events.push({ kind: "prompt", text: "사용자가 직접 시킨 작업", at: Date.now() });
+      world.activity.turnEndedAt = undefined;
+      world.setStatus("busy");
+    }
+    const endTurn = (text: string) => {
+      world.activity.events.push({ kind: "assistant", text, at: Date.now() });
+      world.activity.turnEndedAt = Date.now();
+    };
+
+    it("턴 도중에 합쳐지면 그 턴이 끝날 때 완료, 최종 답변은 턴 전체의 끝", async () => {
+      queueWorld();
+      const id = newRequest("[switchboard #N] 이것도");
+      const d = dispatcher.enqueue(id, world.session(), "now", `[switchboard #${id}]`);
+      await until(() => world.submitted.length === 1);
+      await until(() => store.getDispatch(d.id)?.state === "working");
+      expect(store.getDispatch(d.id)?.waitReason).toBeNull();
+      // 다음 도구 호출 사이에 턴에 합쳐지고, 턴이 끝난다
+      world.activity.events.push({ kind: "tool", at: Date.now() }, { kind: "queued", text: world.submitted[0]!, at: Date.now() }, { kind: "tool", at: Date.now() });
+      endTurn("둘 다 고쳤습니다.");
+      world.setStatus("idle");
+      await until(() => store.getDispatch(d.id)?.state === "done");
+      expect(store.getDispatch(d.id)?.summary).toBe("둘 다 고쳤습니다.");
+    });
+
+    it("앞 턴이 끝나고 새 턴이 시작되기 전 잠깐 보이는 유휴는 완료가 아니다", async () => {
+      queueWorld();
+      const id = newRequest("[switchboard #N] 다음 것");
+      const d = dispatcher.enqueue(id, world.session(), "now", `[switchboard #${id}]`);
+      await until(() => store.getDispatch(d.id)?.state === "working");
+      endTurn("앞 작업 끝");
+      world.setStatus("idle");
+      await new Promise((r) => setTimeout(r, 80));
+      expect(store.getDispatch(d.id)?.state).toBe("working");
+      // 대기열에서 나와 새 턴으로
+      world.activity.events.push({ kind: "prompt", text: world.submitted[0]!, at: Date.now() });
+      world.activity.turnEndedAt = undefined;
+      world.setStatus("busy");
+      await new Promise((r) => setTimeout(r, 30));
+      endTurn("다음 것도 했습니다.");
+      world.setStatus("idle");
+      await until(() => store.getDispatch(d.id)?.state === "done");
+      expect(store.getDispatch(d.id)?.summary).toBe("다음 것도 했습니다.");
+    });
+
+    it("기록에서 턴 끝을 끝내 못 보면 잠시 뒤 그대로 완료", async () => {
+      queueWorld();
+      const id = newRequest("[switchboard #N] a");
+      const d = dispatcher.enqueue(id, world.session(), "now", `[switchboard #${id}]`);
+      await until(() => store.getDispatch(d.id)?.state === "working");
+      world.setStatus("idle");
+      await new Promise((r) => setTimeout(r, 80));
+      expect(store.getDispatch(d.id)?.state).toBe("working");
+      await until(() => store.getDispatch(d.id)?.state === "done");
+      expect(store.getDispatch(d.id)?.summary).toBeNull();
+    });
+
+    it("기다리던 완료 후 요청이 있어도 먼저 넣고, 그 요청은 대기열에 남는다", async () => {
+      queueWorld();
+      const a = newRequest("[switchboard #N] 완료 후");
+      const b = newRequest("[switchboard #N] 즉시");
+      const da = dispatcher.enqueue(a, world.session(), "wait-idle", `[switchboard #${a}]`);
+      await until(() => store.getDispatch(da.id)?.waitReason === "busy");
+      const db = dispatcher.enqueue(b, world.session(), "now", `[switchboard #${b}]`);
+      await until(() => store.getDispatch(db.id)?.state === "working");
+      expect(world.submitted).toEqual([`[switchboard #${b}] 즉시`]);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(store.getDispatch(da.id)).toMatchObject({ state: "queued", waitReason: "busy" });
+      dispatcher.cancel(da.id);
+    });
+
+    it("권한 확인 중이거나 치다 만 글이 있으면 즉시 전달도 기다린다", async () => {
+      world.setStatus("waiting");
+      world.dialog = true;
+      const id = newRequest("[switchboard #N] a");
+      const d = dispatcher.enqueue(id, world.session(), "now", `[switchboard #${id}]`);
+      await until(() => store.getDispatch(d.id)?.waitReason === "waiting");
+      world.dialog = false;
+      world.input = "내가 치던 글";
+      world.setStatus("busy");
+      await until(() => store.getDispatch(d.id)?.waitReason === "input");
       expect(world.submitted).toEqual([]);
       dispatcher.cancel(d.id);
     });

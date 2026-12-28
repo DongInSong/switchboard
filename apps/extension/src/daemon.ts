@@ -1,4 +1,4 @@
-import type { Dispatch, Recommendation, RequestInfo, SessionSnapshot } from "@switchboard/protocol";
+import type { Dispatch, DispatchMode, Recommendation, RequestInfo, SessionSnapshot } from "@switchboard/protocol";
 import { toBase64 } from "./crop.ts";
 import type { DaemonError, Result } from "./messages.ts";
 import { getLang } from "./i18n.ts";
@@ -114,13 +114,13 @@ export const preview = (captureId: string, text: string, sessionKey?: string, ex
 
 export const recommend = (captureId: string, text: string) => call<{ recommendations: Recommendation[] }>("/v1/recommend", json({ captureId, text }));
 
-export const createRequest = (captureId: string, text: string, sessionKey?: string, extraCaptureIds: string[] = []) =>
-  call<RequestInfo>("/v1/requests", json({ captureId, extraCaptureIds, text, lang: getLang(), ...(sessionKey ? { sessionKey } : {}) }));
+export const createRequest = (captureId: string, text: string, sessionKey?: string, extraCaptureIds: string[] = [], mode?: DispatchMode) =>
+  call<RequestInfo>("/v1/requests", json({ captureId, extraCaptureIds, text, lang: getLang(), ...(sessionKey ? { sessionKey } : {}), ...(mode ? { mode } : {}) }));
 
 export const getRequest = (id: number) => call<RequestInfo>(`/v1/requests/${id}`);
 
-export const followUp = (id: number, text: string, extraCaptureIds: string[] = []) =>
-  call<RequestInfo>(`/v1/requests/${id}/followup`, json({ text, extraCaptureIds, lang: getLang() }));
+export const followUp = (id: number, text: string, extraCaptureIds: string[] = [], mode?: DispatchMode) =>
+  call<RequestInfo>(`/v1/requests/${id}/followup`, json({ text, extraCaptureIds, lang: getLang(), ...(mode ? { mode } : {}) }));
 
 export const listRequests = () => call<RequestInfo[]>("/v1/requests?limit=30");
 

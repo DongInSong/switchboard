@@ -203,6 +203,13 @@
   cursor: pointer;
 }
 .sb-current:hover, .sb-srow:hover:not(:disabled) { background: var(--sb-surface); }
+/* ▸▸ 세션 줄 오른쪽 끝에 전달 방식(Claude Code의 "⏵⏵ … (shift+tab to cycle)" 자리) */
+.sb-current-row { display: flex; align-items: center; }
+.sb-current-row .sb-current { flex: 1; min-width: 0; }
+.sb-mode-key { flex: none; white-space: nowrap; }
+.sb-current-row .sb-mode-key { margin-right: 8px; }
+.sb-input .sb-mode-key { margin: -2px -4px 0 0; }
+.sb-mode-key.is-now, .sb-mode-key.is-now kbd { color: var(--sb-accent); }
 .sb-mode { color: var(--sb-accent); flex: none; letter-spacing: -1px; }
 .sb-chev { margin-left: auto; color: var(--sb-dim); flex: none; }
 .sb-cursor { width: 1ch; flex: none; color: var(--sb-accent); }

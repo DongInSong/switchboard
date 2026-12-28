@@ -2,7 +2,9 @@
 // - 화면: 맨 아래 두 가로선 사이에 `❯` 입력칸 (실제 Claude Code와 같은 모양)
 // - bracketed paste를 켜고, 붙여넣기 안의 줄바꿈은 입력으로, 밖의 Enter는 제출로 처리
 // - 제출하면: 로그 파일에 기록, 대화 기록(JSONL)에 user/assistant 줄, agents 파일 status busy → idle
-// - control 파일 {"dialog":true} 이면 권한 확인 대화상자를 띄우고 status를 waiting으로
+// - 작업 중에 제출하면 Claude Code처럼 대기열에 올리고(입력칸은 흐린 안내 문구), 턴이 끝나기 전에 그 턴에 합친다
+//   (대화 기록에 attachment queued_command 줄, 실측 2.1.318 형식)
+// - control 파일 {"dialog":true} 이면 권한 확인 대화상자를 띄우고 status를 waiting으로, {"turnMs":6000}이면 한 턴의 길이
 // 사용: node fake-claude.mjs agents=... claudeDir=... cwd=... log=... control=...
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, watchFile, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -27,6 +29,9 @@ function procStart() {
   }
 }
 let dialog = false;
+let turnMs = 2000;
+/** 작업 중에 제출된 입력(Claude Code 대기열). */
+const queue = [];
 let input = "";
 let inPaste = false;
 let buf = "";
@@ -54,8 +59,11 @@ function render() {
     out.push(" Do you want to make this edit?", " ❯ 1. Yes", "   2. No");
   } else {
     const rule = "─".repeat(80);
+    for (const q of queue) out.push(`❯ ${q.split("\n")[0]}`);
     const [first = "", ...rest] = input.split("\n");
-    out.push(rule, `❯ ${first}`, ...rest.map((l) => `  ${l}`), rule, `  status ${status}`);
+    // 대기열이 있고 입력칸이 비면 흐린 안내 문구(실측 화면과 같은 SGR 2)
+    const head = !input && queue.length ? "\x1b[2mPress up to edit queued messages\x1b[0m" : first;
+    out.push(rule, `❯ ${head}`, ...rest.map((l) => `  ${l}`), rule, `  status ${status}`);
   }
   process.stdout.write(`\x1b[H\x1b[2J${out.join("\r\n")}`);
 }
@@ -66,6 +74,12 @@ function submit() {
   if (dialog || !input.trim()) return;
   const text = input;
   input = "";
+  if (status === "busy") {
+    appendFileSync(log, `${JSON.stringify({ at: Date.now(), text, queued: true })}\n`);
+    line({ type: "queue-operation", operation: "enqueue", content: text });
+    queue.push(text);
+    return;
+  }
   appendFileSync(log, `${JSON.stringify({ at: Date.now(), text })}\n`);
   history.push(`❯ ${text.split("\n")[0]}`);
   line({ type: "user", message: { role: "user", content: text }, origin: { kind: "human" } });
@@ -85,12 +99,19 @@ function submit() {
       "",
       "Reload the page to check.",
     ].join("\n");
+    // 대기열 입력은 턴이 끝나기 전에 이 턴에 합친다(도구 결과 뒤에 들어가는 것과 같은 자리)
+    const absorbed = queue.splice(0);
+    for (const q of absorbed) {
+      history.push(`❯ ${q.split("\n")[0]}`);
+      line({ type: "attachment", attachment: { type: "queued_command", prompt: q, commandMode: "prompt", origin: { kind: "human" } } });
+    }
+    const final = absorbed.length ? `${reply}\n\nAlso handled ${absorbed.length} queued message(s).` : reply;
     history.push(`● ${head}`);
-    line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: reply }] } });
+    line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: final }], stop_reason: "end_turn" } });
     status = dialog ? "waiting" : "idle";
     publish();
     render();
-  }, 2000);
+  }, turnMs);
 }
 
 const PASTE_ON = "\x1b[200~";
@@ -134,6 +155,7 @@ if (control) {
     try {
       const c = existsSync(control) ? JSON.parse(readFileSync(control, "utf8")) : {};
       dialog = Boolean(c.dialog);
+      turnMs = Number(c.turnMs) || 2000;
       if (status !== "busy") status = dialog ? "waiting" : "idle";
       publish();
       render();

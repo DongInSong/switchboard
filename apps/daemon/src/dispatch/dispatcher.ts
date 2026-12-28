@@ -1,5 +1,5 @@
 import type { Dispatch, DispatchMode, Session, SessionSnapshot, WaitReason } from "@switchboard/protocol";
-import { assistantReply, type Activity } from "../activity/transcript.ts";
+import { assistantReply, hasPrompt, mentions, type Activity } from "../activity/transcript.ts";
 import { sanitizeText } from "../compose.ts";
 import { getLang, t, type Key } from "../i18n.ts";
 import { ancestry, type ProcStat } from "../registry/proc.ts";
@@ -13,6 +13,11 @@ import type { PaneInfo, TmuxLike } from "./tmux-driver.ts";
  *   queued ──(사전 점검 통과)──▶ delivering ──(제출 확인)──▶ delivered ──(busy)──▶ working ──(idle)──▶ done
  *     │  기다림: busy / waiting / input / unknown-screen / gone             └─ 확인 안 되면 failed (Enter 재전송 안 함)
  *     └─ cancel ▶ cancelled
+ *
+ * 전달 방식(mode):
+ * - wait-idle(완료 후): 세션이 하던 턴을 끝내고 입력칸이 비면 넣는다.
+ * - now(즉시 전달): 작업 중이어도 넣는다. Claude Code가 대기열(회색)에 올렸다가 다음 도구 호출 사이에 턴에 합치거나,
+ *   그 전에 턴이 끝나면 새 턴으로 보낸다. 사람이 작업 중에 치는 것과 같다. 권한 확인·치다 만 글이 있으면 여전히 기다린다.
  *
  * 절대 하지 않는 것: 응답 대기(권한 확인·대화상자) 화면이나 사용자가 치다 만 글 위에 입력하기.
  */
@@ -41,6 +46,8 @@ export type DispatcherConfig = {
   goneGraceMs: number;
   /** 작업 추적 최대 시간. */
   workTimeoutMs: number;
+  /** 즉시 전달: 유휴가 보여도 마커 입력의 턴이 기록에서 끝난 걸 확인할 때까지 기다리는 최대 시간. */
+  settleGraceMs: number;
   /** VS Code 세션: 사용자가 붙여 넣기를 기다리는 최대 시간. */
   pasteTimeoutMs: number;
 };
@@ -54,6 +61,7 @@ export const DEFAULT_CONFIG: DispatcherConfig = {
   queueTimeoutMs: 2 * 60 * 60_000,
   goneGraceMs: 60_000,
   workTimeoutMs: 6 * 60 * 60_000,
+  settleGraceMs: 10_000,
   pasteTimeoutMs: 30 * 60_000,
 };
 
@@ -241,6 +249,13 @@ export class Dispatcher {
     return a.turnEndedAt > lastIn;
   }
 
+  /** 마커 입력의 턴이 기록에서 끝났는지. 기록을 못 읽으면 막지 않는다. */
+  async #settled(sessionId: string, cwd: string, marker: string): Promise<boolean> {
+    const a = await this.#d.activity.get(sessionId, cwd).catch(() => null);
+    if (!a) return true;
+    return hasPrompt(a, marker) && a.turnEndedAt !== undefined;
+  }
+
   async #reply(sessionId: string, cwd: string, marker: string): Promise<string | undefined> {
     try {
       if (this.#d.activity.reply) return await this.#d.activity.reply(sessionId, cwd, marker);
@@ -285,6 +300,8 @@ export class Dispatcher {
         }
       } else goneSince = null;
       if (d.waitReason !== pre.wait) this.#update(id, { waitReason: pre.wait });
+      // 기다리는 동안 뒤에 즉시 전달이 들어오면 먼저 보내게 비켜 준다(이 요청은 대기열에 그대로 남는다)
+      if (d.mode !== "now" && this.#d.store.hasQueuedNow(d.sessionKey)) return;
       await this.#waitForChange(this.#c.waitPollMs);
     }
   }
@@ -330,7 +347,7 @@ export class Dispatcher {
       const box = screen ? readInputBox(screen) : null;
       const cleared = box !== null && box.state !== "unknown" && !inputHasPaste(box, d.marker);
       const busy = this.#findSession(s.key, snap)?.status === "busy";
-      const recorded = activity?.events.some((e) => e.kind === "prompt" && e.text.includes(d.marker) && e.at >= begunAt - 2000) ?? false;
+      const recorded = activity?.events.some((e) => mentions(e, d.marker) && e.at >= begunAt - 2000) ?? false;
       if (cleared || (busy && !busyBefore) || recorded) {
         this.#update(d.id, { state: busy ? "working" : "delivered", deliveredAt: this.#now() });
         this.#trackInBackground(d.id);
@@ -363,7 +380,7 @@ export class Dispatcher {
       if (!cur || cur.state !== "queued") return;
       if (this.#now() - (cur.createdAt ?? begunAt) > this.#c.pasteTimeoutMs) return void fail(this.#t(d.requestId, "dsp.pasteTimeout"));
       const activity = await this.#d.activity.get(s.sessionId, s.cwd).catch(() => null);
-      if (activity?.events.some((e) => e.kind === "prompt" && e.text.includes(d.marker) && e.at >= cur.createdAt - 2000)) {
+      if (activity?.events.some((e) => mentions(e, d.marker) && e.at >= cur.createdAt - 2000)) {
         const snap = await this.#d.registry.refresh().catch(() => this.#d.registry.snapshot);
         const busy = this.#findSession(s.key, snap)?.status === "busy";
         this.#update(d.id, { state: busy ? "working" : "delivered", deliveredAt: this.#now(), waitReason: null });
@@ -387,6 +404,7 @@ export class Dispatcher {
       const start = this.#now();
       let sawBusy = this.#d.store.getDispatch(id)?.state === "working";
       let goneSince: number | null = null;
+      let idleSince: number | null = null;
       while (!this.#stopped) {
         const d = this.#d.store.getDispatch(id);
         if (!d || (d.state !== "delivered" && d.state !== "working")) return;
@@ -406,8 +424,18 @@ export class Dispatcher {
           goneSince = null;
           if (s.status === "busy" || s.status === "waiting") {
             sawBusy = true;
+            idleSince = null;
             if (d.state !== "working") this.#update(id, { state: "working" });
           } else if (s.status === "idle" && (sawBusy || this.#now() - (d.deliveredAt ?? start) > 5000)) {
+            // 즉시 전달: 앞 턴이 끝나고 대기열의 이 요청이 새 턴으로 들어가기 전에 잠깐(실측 ~30ms) 유휴가 보인다.
+            // 마커 입력이 기록에 잡히고 그 뒤 턴이 끝난 걸 봐야 완료(못 보면 settleGraceMs 뒤 그대로 완료).
+            if (d.mode === "now" && s.sessionId) {
+              idleSince ??= this.#now();
+              if (this.#now() - idleSince < this.#c.settleGraceMs && !(await this.#settled(s.sessionId, s.cwd, d.marker))) {
+                await this.#waitForChange(Math.min(this.#c.waitPollMs, 500));
+                continue;
+              }
+            }
             const reply = s.sessionId ? await this.#reply(s.sessionId, s.cwd, d.marker) : undefined;
             this.#update(id, {
               state: "done",

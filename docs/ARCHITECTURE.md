@@ -267,7 +267,7 @@ pending_approval -> approved -> queued -> delivering -> delivered -> working -> 
 1. 세션 생존: pid와 시작 시각이 일치해야 한다.
 2. 상태: 가장 최근 `claude agents --json` 결과가
    - `idle`이면 즉시 전달
-   - `busy`면 대기열에 넣고 idle이 되면 전달한다. "지금 끼워넣기"를 고르면 Claude Code의 진행 중 입력 큐에 넣는다.
+   - `busy`면 `wait-idle`(완료 후)은 대기열에 넣고 idle이 되면 전달한다. `now`(즉시 전달)는 바로 입력칸에 넣는다: Claude Code가 진행 중 입력 큐(회색)에 올렸다가 턴에 합친다(아래 "전달 방식").
    - `waiting`(권한 프롬프트, 대화상자, 입력 요청)이면 **절대 입력하지 않는다.** 입력하면 그 대화상자에 대한 답이 되어 버린다. 사용자에게 알리고 pane 열기 버튼을 제공한다.
 3. pane: `#{pane_current_command}`가 claude이고 `#{pane_in_mode}`가 0(복사 모드 아님)이며, pid 계보가 일치해야 한다.
 4. 입력란 비어 있음(최선 노력): `capture-pane` 마지막 줄로 사용자가 치다 만 글이 있는지 추정한다. 있으면 덮어쓰지 않고 확인을 요청한다.
@@ -529,6 +529,18 @@ React 19 줄 번호는 react-refresh가 파일 앞에 줄을 끼워 넣어 3줄 
 - 브라우저(호스트)가 켠 데몬은 `start --background`. 토큰이 필요한 API 요청을 활동으로 치고(/v1/health 제외), `daemon.idleExitMinutes`(기본 30, 0 = 안 꺼짐) 동안 없고 진행 중인 전달도 없으면 스스로 종료(pid 파일 정리). 직접 `switchboard start`로 켠 데몬은 안 꺼진다. 다음 사용 때 호스트가 다시 켠다.
 - macOS: 프로세스 정보는 `ps -A -o pid=,ppid=,lstart=,comm=`(LC_ALL=C) 한 번으로 표를 만들어 2초 재사용(`psReader`), 시작 시각은 lstart. Claude Code 레지스트리 파일의 procStart는 Linux /proc 형식이라 다른 곳에서는 비교하지 않는다(`PROC_START_COMPARABLE`). dev 서버는 `lsof -iTCP:<port> -sTCP:LISTEN -Fp` → `lsof -a -p <pid> -d cwd -Fn`. `scripts/switchboard`는 bash 3.2·BSD 도구로도 돌게(readlink -f·sort -V 제거).
 - 검증: Linux에서 `SWITCHBOARD_PROC_SOURCE=ps SWITCHBOARD_PORT_OWNER=lsof`로 맥 경로를 켜고 E2E 전체 통과(추천 `dev 서버` 포함). 실제 맥은 [TESTING-MACOS.md](TESTING-MACOS.md)로 확인 예정.
+
+### 전달 방식: 완료 후 / 즉시 전달 (2026-11-05, 사용자 요청: "작업 중일 때 CLI에 추가 지시하면 회색으로 대기했다가 작업 도중에 캐치하는데, 이건 작업이 다 끝나면 올린다")
+
+- 데몬에는 `mode: "wait-idle" | "now"`가 처음부터 있었지만(CLI `send --now`) 확장은 늘 기본값을 보냈다. 이제 팝업(`▸▸ 세션` 줄)·칩·사이드 패널에서 `alt+m`으로 바꾸고 `storage.local`의 `sb:delivery`에 기억한다(기본 `wait-idle`, 다른 탭·패널과 바로 맞춰짐).
+- 실측(Claude Code 2.1.318, haiku로 격리 tmux에서): 작업 중에 붙여넣기 + Enter → 입력칸이 비고 `❯ 글`이 스피너 위에 회색으로, 입력칸에는 흐린 `Press up to edit queued messages`(SGR 2 → 기존 placeholder 판정으로 빈 칸). 대화 기록에는 바로 `queue-operation enqueue` 줄, 그 뒤 두 갈래:
+  - 다음 도구 호출 사이에 합쳐짐: `queue-operation remove (absorbed_mid_turn)` + 도구 결과 뒤에 `{"type":"attachment","attachment":{"type":"queued_command","prompt":…,"commandMode":"prompt","origin":{"kind":"human"}}}`. 새 턴이 아니고 같은 턴의 최종 답변이 두 지시를 함께 반영한다.
+  - 도구 호출 없이 턴이 먼저 끝남: `queue-operation dequeue` + 평범한 user 프롬프트(새 턴). 이 사이에 레지스트리 status가 ~30ms 동안 idle로 보인다.
+- 기록 파서: `queued_command`(prompt 모드, 사람 출처)를 `queued` 이벤트로. 마커 찾기·전달 확인·VS Code 붙여넣기 확인은 프롬프트와 대기열 입력을 같이 보고, 턴 나누기는 프롬프트에서만(합쳐진 요청과 그 턴을 연 요청이 같은 최종 답변). 파일 전체 훑기(`scanReply`)도 같은 규칙.
+- 추적: `now`는 레지스트리가 idle이어도 마커 입력이 기록에 있고 그 뒤 턴이 끝났을 때(`turnEndedAt`) 완료. 못 보면 `settleGraceMs`(10초) 뒤 그대로 완료(중단된 턴 등).
+- 대기열 순서: 세션 대기열에서 `now`가 `wait-idle`보다 먼저(같은 방식끼리는 들어온 순서). 바빠서 기다리던 완료 후 요청은 뒤에 즉시 전달이 오면 비켜 주고 대기열에 그대로 남는다.
+- 그대로인 것: 권한 확인(waiting)·대화상자 화면·치다 만 글이 있으면 `now`도 기다린다. VS Code 세션은 사용자가 붙여 넣으므로 방식 토글을 숨긴다.
+- E2E: 가짜 Claude가 작업 중 입력을 대기열에 올리고 턴 끝에 `queued_command` 줄로 합친다(응답에 `stop_reason: end_turn`). 완료 후 요청으로 바쁘게 만든 뒤 `alt+m` → 버튼 `예약`→`보내기` → 대기열 입력 → 두 칩 모두 완료·같은 최종 답변 → 설정에서 되돌리면 칩에 반영.
 
 ### 세션 목록을 레지스트리 파일에서 (0.2.1, 2026-11-02, 사용자 문제 제기: "세션 로드에 150MB는 크다")
 

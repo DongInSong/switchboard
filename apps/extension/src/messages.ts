@@ -1,4 +1,4 @@
-import type { Capture, Dispatch, Rect, Recommendation, RequestInfo, SessionSnapshot } from "@switchboard/protocol";
+import type { Capture, Dispatch, DispatchMode, Rect, Recommendation, RequestInfo, SessionSnapshot } from "@switchboard/protocol";
 import type { Thumb } from "./crop.ts";
 import type { DraftSummary } from "./drafts.ts";
 import type { Chip, Composing, Link } from "./overlay/store.ts";
@@ -19,12 +19,12 @@ export type Request =
   | { type: "daemon/pair"; code: string }
   | { type: "daemon/preview"; captureId: string; extraCaptureIds?: string[]; text: string; sessionKey?: string }
   | { type: "daemon/recommend"; captureId: string; text: string }
-  | { type: "daemon/request"; captureId: string; extraCaptureIds?: string[]; text: string; sessionKey?: string }
+  | { type: "daemon/request"; captureId: string; extraCaptureIds?: string[]; text: string; sessionKey?: string; mode?: DispatchMode }
   | { type: "daemon/request-get"; id: number }
   | { type: "daemon/requests" }
   | { type: "daemon/cancel"; dispatchId: number }
   | { type: "daemon/capture-image"; captureId: string }
-  | { type: "daemon/followup"; id: number; text: string; extraCaptureIds?: string[] }
+  | { type: "daemon/followup"; id: number; text: string; extraCaptureIds?: string[]; mode?: DispatchMode }
   | { type: "drafts/sync"; scope: string[]; popovers: Composing[]; chips: Chip[] }
   | { type: "drafts/restore"; url: string }
   | { type: "drafts/others"; url: string }

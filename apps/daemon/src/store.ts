@@ -271,12 +271,17 @@ export class Store {
     return r ? toDispatch(r) : null;
   }
 
-  /** 세션별 대기열 맨 앞. */
+  /** 세션별 대기열 맨 앞. 즉시 전달(now)이 완료 후(wait-idle)보다 먼저, 같은 방식끼리는 들어온 순서. */
   nextQueued(sessionKey: string): Dispatch | null {
     const r = this.#db
-      .prepare("SELECT * FROM dispatches WHERE session_key = ? AND state = 'queued' ORDER BY id LIMIT 1")
+      .prepare("SELECT * FROM dispatches WHERE session_key = ? AND state = 'queued' ORDER BY mode = 'now' DESC, id LIMIT 1")
       .get(sessionKey) as Row | undefined;
     return r ? toDispatch(r) : null;
+  }
+
+  /** 이 세션 대기열에 즉시 전달이 기다리고 있는지. */
+  hasQueuedNow(sessionKey: string): boolean {
+    return this.#db.prepare("SELECT 1 FROM dispatches WHERE session_key = ? AND state = 'queued' AND mode = 'now' LIMIT 1").get(sessionKey) !== undefined;
   }
 
   activeDispatches(): Dispatch[] {

@@ -1,11 +1,12 @@
 import type { Dispatch, RequestInfo, SessionSnapshot } from "@switchboard/protocol";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { otherMode, useDeliveryMode } from "../../src/delivery.ts";
 import { send } from "../../src/messages.ts";
 import { DEFAULT_BASE, daemonPattern, normalizeDaemonBase, restoreHosts, restorePatterns } from "../../src/origins.ts";
 import { Markdown } from "../../src/ui/Markdown.tsx";
 import { LANG_KEY, loadLang, onLangChange, t, type Key, type LangSetting } from "../../src/i18n.ts";
-import { sendLabel } from "../../src/keys.ts";
-import { copyText, dispatchLabel, orderedSessions, pasteHint, projectName, relativeTime, statusOf, surfaceTag, waitLabel } from "../../src/ui/labels.ts";
+import { altLabel, isAlt, sendLabel } from "../../src/keys.ts";
+import { copyText, dispatchLabel, modeLabel, orderedSessions, pasteHint, projectName, relativeTime, statusOf, surfaceTag, waitLabel } from "../../src/ui/labels.ts";
 
 type Conn = "loading" | "ok" | "unpaired" | "disconnected";
 type Tab = "sessions" | "history" | "settings";
@@ -147,6 +148,8 @@ function Detail({ r, onSent, snap }: { r: RequestInfo; onSent(id: number): void;
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useDeliveryMode();
+  const modeText = modeLabel(mode, altLabel("m"));
   const done = d?.state === "done";
   useEffect(() => {
     if (!done) return;
@@ -163,7 +166,7 @@ function Detail({ r, onSent, snap }: { r: RequestInfo; onSent(id: number): void;
     if (!canSend) return;
     setSending(true);
     setError(null);
-    const res = await send({ type: "daemon/followup", id: r.id, text });
+    const res = await send({ type: "daemon/followup", id: r.id, text, mode });
     setSending(false);
     if (!res.ok) {
       setError(res.error === "session-gone" ? t("err.sessionGone") : res.error === "not-dispatchable" ? t("err.notDispatchable") : t("err.failed"));
@@ -198,9 +201,15 @@ function Detail({ r, onSent, snap }: { r: RequestInfo; onSent(id: number): void;
               if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
                 e.preventDefault();
                 void follow();
+              } else if (isAlt(e, "m")) {
+                e.preventDefault();
+                setMode(otherMode(mode));
               }
             }}
           />
+          <button type="button" className={`btn mode-key${mode === "now" ? " is-now" : ""}`} aria-pressed={mode === "now"} title={modeText.title} onClick={() => setMode(otherMode(mode))}>
+            {modeText.label}
+          </button>
           <button type="button" className="btn send" disabled={!canSend} onClick={() => void follow()}>
             {sending ? "…" : t("follow")} <kbd>{sendLabel()}</kbd>
           </button>
@@ -271,6 +280,7 @@ function Settings({ onBaseChanged }: { onBaseChanged(): void }) {
   const [siteError, setSiteError] = useState<string | null>(null);
   const [shortcut, setShortcut] = useState<string | null>(null);
   const [langSetting, setLangSetting] = useState<LangSetting>("auto");
+  const [mode, setMode] = useDeliveryMode();
   useEffect(() => {
     void browser.storage.local.get(LANG_KEY).then((s) => {
       const v = s[LANG_KEY];
@@ -429,6 +439,20 @@ function Settings({ onBaseChanged }: { onBaseChanged(): void }) {
           {(["auto", "en", "ko"] as const).map((v) => (
             <button key={v} type="button" className="btn" aria-pressed={langSetting === v} onClick={() => void chooseLang(v)}>
               {v === "auto" ? t("lang.auto") : v === "en" ? "English" : "한국어"}
+            </button>
+          ))}
+        </span>
+      </div>
+
+      <div className="line">
+        <span className="mode">▸▸</span>
+        <span className="strong" title={t("set.delivery.title", { key: altLabel("m") })}>
+          {t("set.delivery")}
+        </span>
+        <span className="seg" role="group" aria-label={t("set.delivery")}>
+          {(["wait-idle", "now"] as const).map((v) => (
+            <button key={v} type="button" className="btn" aria-pressed={mode === v} title={modeLabel(v, altLabel("m")).title} onClick={() => setMode(v)}>
+              {modeLabel(v, altLabel("m")).label}
             </button>
           ))}
         </span>

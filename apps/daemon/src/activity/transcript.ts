@@ -12,6 +12,11 @@ import type { RecentFile, Session, SessionSnapshot } from "@switchboard/protocol
 
 export type ActivityEvent =
   | { kind: "prompt"; text: string; at: number }
+  /**
+   * 작업 중에 친 입력(Claude Code 대기열)이 턴 도중 도구 호출 사이에 들어간 것. 새 턴이 아니라 진행 중인 턴에 합쳐진다.
+   * 턴이 먼저 끝나면 대기열의 입력은 평범한 프롬프트(새 턴)로 들어간다.
+   */
+  | { kind: "queued"; text: string; at: number }
   | { kind: "assistant"; text: string; at: number }
   /** 도구 호출 경계. 최종 답변 = 턴의 마지막 도구 호출 뒤 텍스트. */
   | { kind: "tool"; at: number };
@@ -46,6 +51,8 @@ export type ParsedLine =
   | { type: "title"; title: string }
   /** human: origin.kind가 "human"으로 적혀 있었는지(없으면 false). */
   | { type: "prompt"; text: string; at: number; human: boolean }
+  /** 턴 도중에 들어간 대기열 입력(attachment queued_command). */
+  | { type: "queued"; text: string; at: number }
   /** 사람이 친 프롬프트가 아닌 메인 입력(도구 결과, 에이전트 완료 알림, 명령 출력 등). 턴이 이어진다는 뜻으로만 쓴다. */
   | { type: "input"; at: number }
   | { type: "assistant"; texts: string[]; files: RecentFile[]; at: number; blocks: ("text" | "tool")[]; stop: string | null };
@@ -61,7 +68,7 @@ const TURN_END = new Set(["end_turn", "stop_sequence", "refusal"]);
 
 /** 한 줄 파싱. 관심 없는 줄은 JSON.parse 전에 걸러 낸다(줄이 수 MB인 경우가 있음). */
 export function parseLine(line: string): ParsedLine | null {
-  if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"') && !line.includes('"type":"ai-title"')) return null;
+  if (!line.includes('"type":"user"') && !line.includes('"type":"assistant"') && !line.includes('"type":"ai-title"') && !line.includes('"queued_command"')) return null;
   let d: Loose;
   try {
     d = JSON.parse(line) as Loose;
@@ -71,6 +78,7 @@ export function parseLine(line: string): ParsedLine | null {
   if (d.type === "ai-title" && typeof d.aiTitle === "string") return { type: "title", title: d.aiTitle };
   if (d.isSidechain === true) return null;
   const at = typeof d.timestamp === "string" ? Date.parse(d.timestamp) || 0 : 0;
+  if (d.type === "attachment") return parseQueued(obj(d.attachment), at);
   const message = obj(d.message);
   if (d.type === "user") {
     // 사람이 친 프롬프트만. CLI는 origin.kind가 "human". VS Code 확장 기록은 origin이 없을 수 있어 받되,
@@ -121,6 +129,21 @@ export function parseLine(line: string): ParsedLine | null {
   return null;
 }
 
+/**
+ * 작업 중에 친 입력이 턴 도중에 들어간 줄(실측 2.1.318):
+ * `{"type":"attachment","attachment":{"type":"queued_command","prompt":"…","commandMode":"prompt","origin":{"kind":"human"}}}`.
+ * 도구 결과 뒤에 기록되고, 그 턴의 다음 응답이 이 입력까지 반영한다. 슬래시 명령·다른 세션 메시지는 뺀다.
+ */
+function parseQueued(a: Loose | null, at: number): ParsedLine | null {
+  if (a?.type !== "queued_command" || typeof a.prompt !== "string") return null;
+  if (a.commandMode !== undefined && a.commandMode !== "prompt") return { type: "input", at };
+  const origin = obj(a.origin)?.kind;
+  if (origin !== undefined && origin !== "human") return { type: "input", at };
+  const text = unwrapPasted(a.prompt).trim();
+  if (!text || PEER_MESSAGE.test(text)) return { type: "input", at };
+  return { type: "queued", text, at };
+}
+
 export function emptyActivity(): Activity {
   return { title: undefined, events: [], files: [], lastActivityAt: undefined, turnEndedAt: undefined, humanOrigin: false };
 }
@@ -140,9 +163,9 @@ export function applyLine(a: Activity, p: ParsedLine, maxEvents = MAX_EVENTS): v
     a.turnEndedAt = undefined;
     return;
   }
-  if (p.type === "prompt") {
+  if (p.type === "prompt" || p.type === "queued") {
     a.turnEndedAt = undefined;
-    a.events.push({ kind: "prompt", text: p.text, at: p.at });
+    a.events.push({ kind: p.type, text: p.text, at: p.at });
   } else {
     a.turnEndedAt = p.stop !== null && TURN_END.has(p.stop) ? p.at || Date.now() : undefined;
     let ti = 0;
@@ -156,25 +179,40 @@ export function applyLine(a: Activity, p: ParsedLine, maxEvents = MAX_EVENTS): v
   if (a.files.length > MAX_FILES) a.files.splice(0, a.files.length - MAX_FILES);
 }
 
+/** 사람이 친 입력: 새 턴을 연 프롬프트, 또는 턴 도중에 들어간 대기열 입력. */
+export function isUserInput(e: ActivityEvent): e is Extract<ActivityEvent, { kind: "prompt" | "queued" }> {
+  return e.kind === "prompt" || e.kind === "queued";
+}
+
+/** 마커가 든 입력(프롬프트·대기열). */
+export function mentions(e: ActivityEvent, marker: string): boolean {
+  return isUserInput(e) && e.text.includes(marker);
+}
+
 export function recentPrompts(a: Activity, n = 5): string[] {
-  return a.events.filter((e) => e.kind === "prompt").slice(-n).map((e) => e.text);
+  return a.events.filter(isUserInput).slice(-n).map((e) => e.text);
 }
 
-/** 마커가 든 프롬프트가 기록에 있는지. */
+/** 마커가 든 입력이 기록에 있는지. */
 export function hasPrompt(a: Activity, marker: string): boolean {
-  return a.events.some((e) => e.kind === "prompt" && e.text.includes(marker));
+  return a.events.some((e) => mentions(e, marker));
 }
 
-/** 마커가 든 프롬프트의 턴(다음 프롬프트 전까지)에서 Claude의 마지막 응답 텍스트. */
-/**
- * 마커 프롬프트 턴의 최종 답변: 마지막 도구 호출 뒤의 텍스트를 모두 이어 붙인다.
- * (도구 호출 사이의 "확인해 보겠습니다" 같은 중간 말은 빠진다)
- */
-export function assistantReply(a: Activity, marker: string): string | undefined {
+function markerIndex(a: Activity, marker: string): number {
   let idx = -1;
   a.events.forEach((e, i) => {
-    if (e.kind === "prompt" && e.text.includes(marker)) idx = i;
+    if (mentions(e, marker)) idx = i;
   });
+  return idx;
+}
+
+/**
+ * 마커 입력이 든 턴(다음 프롬프트 전까지)의 최종 답변: 마지막 도구 호출 뒤의 텍스트를 모두 이어 붙인다.
+ * (도구 호출 사이의 "확인해 보겠습니다" 같은 중간 말은 빠진다)
+ * 대기열 입력은 턴을 나누지 않는다: 턴 도중에 들어간 요청과 그 턴을 연 요청은 같은 최종 답변을 받는다.
+ */
+export function assistantReply(a: Activity, marker: string): string | undefined {
+  const idx = markerIndex(a, marker);
   if (idx < 0) return undefined;
   let end = a.events.length;
   for (let i = idx + 1; i < a.events.length; i++) {
@@ -193,10 +231,7 @@ export function assistantReply(a: Activity, marker: string): string | undefined 
 }
 
 export function assistantAfter(a: Activity, marker: string): string | undefined {
-  let idx = -1;
-  a.events.forEach((e, i) => {
-    if (e.kind === "prompt" && e.text.includes(marker)) idx = i;
-  });
+  const idx = markerIndex(a, marker);
   if (idx < 0) return undefined;
   let last: string | undefined;
   for (let i = idx + 1; i < a.events.length; i++) {
@@ -223,9 +258,9 @@ export async function scanReply(file: string, marker: string): Promise<string | 
       const last = a.events.at(-1);
       applyLine(a, p, inTurn ? Number.MAX_SAFE_INTEGER : MAX_EVENTS);
       const added = a.events.at(-1);
-      if (added === last || added?.kind !== "prompt") continue;
+      if (added === last || !added || !isUserInput(added)) continue;
       if (added.text.includes(marker)) inTurn = true;
-      else if (inTurn) break;
+      else if (inTurn && added.kind === "prompt") break;
     }
   } finally {
     rl.close();

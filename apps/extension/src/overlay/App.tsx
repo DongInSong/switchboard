@@ -1,10 +1,11 @@
 import { computePosition, flip, offset, shift } from "@floating-ui/dom";
-import type { Dispatch, Recommendation, Rect, Session, SessionSnapshot } from "@switchboard/protocol";
+import type { Dispatch, DispatchMode, Recommendation, Rect, Session, SessionSnapshot } from "@switchboard/protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { otherMode, useDeliveryMode } from "../delivery.ts";
 import { send } from "../messages.ts";
 import { t } from "../i18n.ts";
 import { altDigit, altLabel, isAlt, sendLabel } from "../keys.ts";
-import { copyText, pasteKey, dispatchLabel, elapsed, isFinal, orderedSessions, pasteHint, primaryLabel, projectName, reasonLabel, sourceShort, statusOf, surfaceTag, waitLabel } from "../ui/labels.ts";
+import { copyText, pasteKey, dispatchLabel, elapsed, isFinal, modeLabel, orderedSessions, pasteHint, primaryLabel, projectName, reasonLabel, sourceShort, statusOf, surfaceTag, waitLabel } from "../ui/labels.ts";
 import type { DraftSummary } from "../drafts.ts";
 import { Markdown } from "../ui/Markdown.tsx";
 import { insideViewport, placeAtPoint } from "./place.ts";
@@ -170,6 +171,16 @@ function SessionRow({ s, selected, index, tags, onPick }: { s: Session; selected
 
 type SessionsState = ReturnType<typeof useSessions>;
 
+/** 전달 방식 토글(alt+m): 완료 후 ↔ 즉시 전달. 팝업은 ▸▸ 세션 줄, 칩은 이어서 쓰는 줄 오른쪽. */
+function ModeKey({ mode, onToggle }: { mode: DispatchMode; onToggle(): void }) {
+  const m = modeLabel(mode, altLabel("m"));
+  return (
+    <button type="button" className={`sb-key sb-mode-key${mode === "now" ? " is-now" : ""}`} aria-pressed={mode === "now"} onClick={onToggle} title={m.title}>
+      <kbd>{altLabel("m")}</kbd> {m.label}
+    </button>
+  );
+}
+
 function Popover({
   store,
   c,
@@ -227,6 +238,7 @@ function Popover({
   const [error, setError] = useState<string | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const [manual, setManual] = useState(false);
+  const [mode, setMode] = useDeliveryMode();
   const boxRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
 
@@ -389,7 +401,7 @@ function Popover({
     if (!canSend || !selected || !c.captureId) return;
     setSending(true);
     setError(null);
-    const res = await send({ type: "daemon/request", captureId: c.captureId, extraCaptureIds: extraIds, text, sessionKey: selected.key });
+    const res = await send({ type: "daemon/request", captureId: c.captureId, extraCaptureIds: extraIds, text, sessionKey: selected.key, mode });
     setSending(false);
     if (!res.ok) {
       setError(res.error === "session-gone" ? t("err.sessionGone") : res.error === "not-dispatchable" ? t("err.notDispatchable") : t("err.failed"));
@@ -430,6 +442,9 @@ function Popover({
     } else if (isAlt(e, "l") && hasOthers) {
       e.preventDefault();
       setLinkOpen((v) => !v);
+    } else if (isAlt(e, "m")) {
+      e.preventDefault();
+      setMode(otherMode(mode));
     }
   };
 
@@ -564,20 +579,24 @@ function Popover({
             </div>
           ) : (
             <>
-              <button type="button" className="sb-current" aria-haspopup="listbox" aria-expanded={listOpen} onClick={() => setListOpen((v) => !v)} title={altLabel("↓")}>
-                <Mode />
-                {selected ? (
-                  <>
-                    <span className="sb-sname">{selected.name}</span>
-                    <span className={`sb-status tone-${statusOf(selected).tone}`}>{statusOf(selected).label}</span>
-                    {surfaceTag(selected) && <span className="sb-surface">{surfaceTag(selected)}</span>}
-                    {tagsFor(selected).length > 0 && <span className="sb-meta">{tagsFor(selected).join(" · ")}</span>}
-                  </>
-                ) : (
-                  <span className="sb-muted">{c.captureId ? t("session") : "…"}</span>
-                )}
-                <span className="sb-chev">{listOpen ? "▴" : "▾"}</span>
-              </button>
+              <div className="sb-current-row">
+                <button type="button" className="sb-current" aria-haspopup="listbox" aria-expanded={listOpen} onClick={() => setListOpen((v) => !v)} title={altLabel("↓")}>
+                  <Mode />
+                  {selected ? (
+                    <>
+                      <span className="sb-sname">{selected.name}</span>
+                      <span className={`sb-status tone-${statusOf(selected).tone}`}>{statusOf(selected).label}</span>
+                      {surfaceTag(selected) && <span className="sb-surface">{surfaceTag(selected)}</span>}
+                      {tagsFor(selected).length > 0 && <span className="sb-meta">{tagsFor(selected).join(" · ")}</span>}
+                    </>
+                  ) : (
+                    <span className="sb-muted">{c.captureId ? t("session") : "…"}</span>
+                  )}
+                  <span className="sb-chev">{listOpen ? "▴" : "▾"}</span>
+                </button>
+                {/* VS Code 세션은 사용자가 붙여 넣으므로 전달 방식이 없다 */}
+                {selected?.delivery !== "vscode" && <ModeKey mode={mode} onToggle={() => setMode(otherMode(mode))} />}
+              </div>
               {listOpen && (
                 <div className="sb-list" role="listbox">
                   {sessions.length > 6 && <input className="sb-filter" placeholder={t("filter")} value={filter} onChange={(e) => setFilter(e.target.value)} />}
@@ -635,7 +654,7 @@ function Popover({
         </button>
         {error && <span className="sb-error">{error}</span>}
         <button type="button" className="sb-key sb-send" disabled={!canSend} onClick={() => void submit()} title={selected?.delivery === "vscode" ? t("send.vscode.title", { paste: pasteKey() }) : undefined}>
-          {sending || (!c.captureId && !c.captureError) ? "…" : primaryLabel(selected)} <kbd>{sendLabel()}</kbd>
+          {sending || (!c.captureId && !c.captureError) ? "…" : primaryLabel(selected, mode)} <kbd>{sendLabel()}</kbd>
         </button>
       </div>
     </div>
@@ -737,6 +756,7 @@ function ChipCard({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openShot, setOpenShot] = useState<string | null>(null);
+  const [mode, setMode] = useDeliveryMode();
   const textRef = useRef<HTMLTextAreaElement>(null);
   const toggle = () => updateChip(store, c.id, { expanded: !c.expanded });
   const remove = () => store.set((s) => ({ chips: s.chips.filter((x) => x.id !== c.id) }));
@@ -756,7 +776,7 @@ function ChipCard({
     setSending(true);
     setError(null);
     const [res, snap] = await Promise.all([
-      send({ type: "daemon/followup", id: c.id, text: c.followText, extraCaptureIds: c.followLinks.flatMap((l) => (l.captureId ? [l.captureId] : [])) }),
+      send({ type: "daemon/followup", id: c.id, text: c.followText, extraCaptureIds: c.followLinks.flatMap((l) => (l.captureId ? [l.captureId] : [])), mode }),
       send({ type: "daemon/sessions" }),
     ]);
     setSending(false);
@@ -778,6 +798,9 @@ function ChipCard({
     } else if (isAlt(e, "a")) {
       e.preventDefault();
       onAttach();
+    } else if (isAlt(e, "m")) {
+      e.preventDefault();
+      setMode(otherMode(mode));
     } else if (e.key === "Escape") {
       e.preventDefault();
       updateChip(store, c.id, { expanded: false });
@@ -843,6 +866,7 @@ function ChipCard({
               value={c.followText}
               onChange={(e) => updateChip(store, c.id, { followText: e.target.value })}
             />
+            <ModeKey mode={mode} onToggle={() => setMode(otherMode(mode))} />
           </div>
         </>
       )}

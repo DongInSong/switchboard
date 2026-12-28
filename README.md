@@ -34,6 +34,7 @@ Your existing Claude Code sessions
 
 - Sessions come from Claude Code's session registry files (cross-checked with `claude agents --json` every few minutes), matched to tmux panes by process ancestry.
 - Delivery pastes into the pane only when the input box is empty and no permission prompt is open, checks that the paste is visible before pressing Enter, and confirms the submit. It never retries Enter blindly.
+- A session that is working gets the request when its turn ends (`when done`, the default), or right away (`right away`): Claude Code queues it the way it queues anything you type while it works, and reads it mid-task.
 - Completion is read from the session transcript (busy → idle); the chip shows Claude's final answer as Markdown.
 
 ## Which sessions work
@@ -109,10 +110,11 @@ scripts/switchboard claude            # start Claude Code inside tmux (args go t
 - `alt+a` add another element to the same request, even from another page or tab (reference)
 - `alt+l` attach this request to another open request
 - `alt+p` preview the exact prompt
-- Chips: click to expand the full answer, then write a follow-up (`alt+a` works there too)
+- `alt+m` delivery for a session that is working: `when done` (wait for its turn to end) or `right away` (it reads it mid-task). The choice is remembered; a permission prompt or half-typed text still waits
+- Chips: click to expand the full answer, then write a follow-up (`alt+a`, `alt+m` work there too)
 - Popovers and chips survive reloads and SPA navigation
 
-Side panel: `1 sessions` · `2 history` (full answers, follow-ups) · `3 settings` (connection `native` or `HTTP`, daemon address, auto-restore sites, language, shortcut).
+Side panel: `1 sessions` · `2 history` (full answers, follow-ups) · `3 settings` (connection `native` or `HTTP`, daemon address, auto-restore sites, language, delivery, shortcut).
 
 <p>
   <img src="docs/images/panel-history.png" alt="Side panel history with the full answer and a follow-up box" width="44%">

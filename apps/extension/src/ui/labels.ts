@@ -1,4 +1,4 @@
-import type { Dispatch, ReasonTag, Session, SessionSnapshot, SourceHint, WaitReason } from "@switchboard/protocol";
+import type { Dispatch, DispatchMode, ReasonTag, Session, SessionSnapshot, SourceHint, WaitReason } from "@switchboard/protocol";
 import { t, type Key } from "../i18n.ts";
 import { IS_MAC } from "../keys.ts";
 
@@ -20,10 +20,19 @@ export function statusOf(s: Session): { label: string; tone: StatusTone } {
   }
 }
 
-/** 유휴면 보내기, 바쁘거나 응답 대기면 예약. VS Code 세션은 복사(사용자가 붙여 넣음). */
-export function primaryLabel(s: Session | undefined): string {
+/**
+ * 유휴면 보내기, 바쁘거나 응답 대기면 예약. 즉시 전달이면 작업 중이어도 보내기(권한 확인 등 응답 대기는 여전히 예약).
+ * VS Code 세션은 복사(사용자가 붙여 넣음).
+ */
+export function primaryLabel(s: Session | undefined, mode: DispatchMode = "wait-idle"): string {
   if (s?.delivery === "vscode") return t("action.copy");
-  return s && s.dispatchable && s.status !== "idle" ? t("action.queue") : t("action.send");
+  if (!s || !s.dispatchable || s.status === "idle") return t("action.send");
+  return mode === "now" && s.status === "busy" ? t("action.send") : t("action.queue");
+}
+
+/** 전달 방식 토글 문구와 툴팁. */
+export function modeLabel(mode: DispatchMode, key: string): { label: string; title: string } {
+  return mode === "now" ? { label: t("mode.now"), title: t("mode.now.title", { key }) } : { label: t("mode.wait"), title: t("mode.wait.title", { key }) };
 }
 
 /** 띄운 곳 표시(터미널은 기본이라 표시 안 함). */

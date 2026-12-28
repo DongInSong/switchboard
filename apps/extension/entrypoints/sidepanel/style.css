@@ -129,6 +129,9 @@ input:focus { border-bottom-color: var(--accent); }
 .follow textarea { flex: 1; min-width: 12ch; min-height: 26px; max-height: 160px; padding: 3px 0; border: 0; background: transparent; color: inherit; font: inherit; resize: none; outline: none; caret-color: var(--accent); field-sizing: content; }
 .follow textarea::placeholder { color: var(--dim); }
 .follow .prompt { line-height: 26px; }
+/* 전달 방식 토글: 즉시 전달이면 강조 */
+.btn.mode-key { color: var(--dim); }
+.btn.mode-key.is-now { border-color: var(--accent); color: var(--accent); }
 .btn.send { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
 .btn.send kbd { color: inherit; opacity: 0.75; font-weight: 400; }
 .btn.send:hover:not(:disabled) { color: var(--on-accent); filter: brightness(1.06); }

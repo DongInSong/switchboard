@@ -240,3 +240,78 @@ describe("백그라운드 에이전트가 끼는 턴 (실측 2.1.317 순서)", (
     expect(await scanReply(f, "[switchboard #404]")).toBeUndefined();
   });
 });
+
+describe("작업 중에 친 입력(대기열) (실측 2.1.318 순서)", () => {
+  // 도구 결과 뒤에 attachment 줄로 기록된다. timestamp는 대기열에 올린 시각.
+  const queued = (text: string, t: number, extra: object = {}) =>
+    JSON.stringify({
+      type: "attachment",
+      attachment: { type: "queued_command", prompt: text, source_uuid: "u", delivery_id: "d", commandMode: "prompt", origin: { kind: "human" }, timestamp: at(t), humanTurn: true, ...extra },
+      timestamp: at(t),
+    });
+  const queueOp = (op: string, text: string, t: number) => JSON.stringify({ type: "queue-operation", operation: op, timestamp: at(t), content: text });
+  const result = (t: number) => JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "(Bash completed with no output)" }] }, timestamp: at(t) });
+  const absorbed = [
+    user("[switchboard #20] sleep 두 번 하고 FIRST-DONE", 1),
+    assistant([{ type: "tool_use", name: "Bash", input: {} }], 2, "tool_use"),
+    queueOp("enqueue", "[switchboard #21] SECOND-OK도", 5),
+    queueOp("remove", "[switchboard #21] SECOND-OK도", 8),
+    result(8),
+    queued("[switchboard #21] SECOND-OK도", 5),
+    assistant([{ type: "tool_use", name: "Bash", input: {} }], 9, "tool_use"),
+    result(12),
+    assistant([{ type: "text", text: "FIRST-DONE\nSECOND-OK" }], 13, "end_turn"),
+  ];
+  const feed = (lines: string[]) => {
+    const a = emptyActivity();
+    for (const l of lines) {
+      const p = parseLine(l);
+      if (p) applyLine(a, p);
+    }
+    return a;
+  };
+
+  it("queued_command 줄은 대기열 입력, 슬래시 명령·다른 출처는 input, queue-operation은 무시", () => {
+    expect(parseLine(queued("[switchboard #21] 이것도", 1))).toMatchObject({ type: "queued", text: "[switchboard #21] 이것도" });
+    expect(parseLine(queued("/compact", 1, { commandMode: "bash" }))).toMatchObject({ type: "input" });
+    expect(parseLine(queued("다른 세션", 1, { origin: { kind: "peer" } }))).toMatchObject({ type: "input" });
+    expect(parseLine(queueOp("enqueue", "x", 1))).toBeNull();
+    expect(parseLine(JSON.stringify({ type: "attachment", attachment: { type: "date", date: "2026-11-05" }, timestamp: at(1) }))).toBeNull();
+  });
+
+  it("턴 도중에 들어간 입력은 턴을 나누지 않는다: 두 요청이 같은 최종 답변", () => {
+    const a = feed(absorbed);
+    expect(hasPrompt(a, "[switchboard #21]")).toBe(true);
+    expect(a.turnEndedAt).toBe(Date.parse(at(13)));
+    expect(assistantReply(a, "[switchboard #21]")).toBe("FIRST-DONE\nSECOND-OK");
+    expect(assistantReply(a, "[switchboard #20]")).toBe("FIRST-DONE\nSECOND-OK");
+    expect(recentPrompts(a)).toEqual(["[switchboard #20] sleep 두 번 하고 FIRST-DONE", "[switchboard #21] SECOND-OK도"]);
+  });
+
+  it("대기열 입력이 들어오면 턴은 아직 진행 중", () => {
+    const a = feed(absorbed.slice(0, 6));
+    expect(a.turnEndedAt).toBeUndefined();
+    expect(assistantReply(a, "[switchboard #21]")).toBeUndefined();
+  });
+
+  it("턴이 먼저 끝나면 대기열 입력은 평범한 프롬프트로 새 턴", () => {
+    const a = feed([
+      user("[switchboard #30] 숫자 세기", 1),
+      queueOp("enqueue", "[switchboard #31] SECOND-OK", 3),
+      assistant([{ type: "text", text: "…FIRST-DONE" }], 5, "end_turn"),
+      queueOp("dequeue", "[switchboard #31] SECOND-OK", 6),
+      user("[switchboard #31] SECOND-OK", 6),
+      assistant([{ type: "text", text: "SECOND-OK" }], 7, "end_turn"),
+    ]);
+    expect(assistantReply(a, "[switchboard #30]")).toBe("…FIRST-DONE");
+    expect(assistantReply(a, "[switchboard #31]")).toBe("SECOND-OK");
+  });
+
+  it("파일 전체 훑기도 대기열 입력에서 시작하고, 다음 대기열 입력에서는 멈추지 않는다", async () => {
+    dir = mkdtempSync(join(tmpdir(), "sb-tr-"));
+    const f = join(dir, "q.jsonl");
+    writeFileSync(f, [...absorbed, user("다음", 20), assistant([{ type: "text", text: "다른 답" }], 21, "end_turn")].join("\n") + "\n");
+    expect(await scanReply(f, "[switchboard #21]")).toBe("FIRST-DONE\nSECOND-OK");
+    expect(await scanReply(f, "[switchboard #20]")).toBe("FIRST-DONE\nSECOND-OK");
+  });
+});

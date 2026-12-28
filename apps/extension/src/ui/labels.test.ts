@@ -1,7 +1,7 @@
 import type { Session } from "@switchboard/protocol";
 import { beforeAll, describe, expect, it } from "vitest";
 import { setLang } from "../i18n.ts";
-import { dispatchLabel, elapsed, orderedSessions, primaryLabel, relativeTime, sourceShort, statusOf } from "./labels.ts";
+import { dispatchLabel, elapsed, modeLabel, orderedSessions, primaryLabel, relativeTime, sourceShort, statusOf } from "./labels.ts";
 
 const s = (over: Partial<Session>): Session => ({ key: "k", name: "n", kind: "interactive", cwd: "/a", startedAt: 0, dispatchable: true, recentPrompts: [], recentFiles: [], ...over });
 
@@ -15,6 +15,15 @@ describe("labels", () => {
     expect(primaryLabel(s({ status: "idle" }))).toBe("보내기");
     expect(primaryLabel(s({ status: "busy" }))).toBe("예약");
     expect(primaryLabel(undefined)).toBe("보내기");
+  });
+
+  it("즉시 전달: 작업 중이어도 보내기, 응답 대기(권한 확인)는 여전히 예약, VS Code는 복사", () => {
+    expect(primaryLabel(s({ status: "busy" }), "now")).toBe("보내기");
+    expect(primaryLabel(s({ status: "waiting" }), "now")).toBe("예약");
+    expect(primaryLabel(s({ status: "busy", delivery: "vscode" }), "now")).toBe("복사");
+    expect(modeLabel("wait-idle", "alt+m").label).toBe("완료 후");
+    expect(modeLabel("now", "alt+m")).toMatchObject({ label: "즉시 전달" });
+    expect(modeLabel("now", "alt+m").title).toContain("alt+m");
   });
 
   it("보낼 수 있는 세션을 먼저, 원래 순서 유지", () => {

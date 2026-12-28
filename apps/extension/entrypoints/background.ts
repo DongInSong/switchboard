@@ -94,7 +94,7 @@ async function handle(req: Request, sender: Browser.runtime.MessageSender): Prom
     case "daemon/recommend":
       return daemon.recommend(req.captureId, req.text);
     case "daemon/request":
-      return daemon.createRequest(req.captureId, req.text, req.sessionKey, req.extraCaptureIds);
+      return daemon.createRequest(req.captureId, req.text, req.sessionKey, req.extraCaptureIds, req.mode);
     case "daemon/request-get":
       return daemon.getRequest(req.id);
     case "daemon/requests":
@@ -104,7 +104,7 @@ async function handle(req: Request, sender: Browser.runtime.MessageSender): Prom
     case "daemon/capture-image":
       return daemon.captureImage(req.captureId);
     case "daemon/followup":
-      return daemon.followUp(req.id, req.text, req.extraCaptureIds);
+      return daemon.followUp(req.id, req.text, req.extraCaptureIds, req.mode);
     case "drafts/sync":
       if (sender.tab?.id === undefined) return { ok: false, error: "no-tab" };
       await drafts.sync(sender.tab.id, req.scope, req.popovers, req.chips);
