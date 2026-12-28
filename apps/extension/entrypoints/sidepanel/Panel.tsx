@@ -6,7 +6,7 @@ import { DEFAULT_BASE, daemonPattern, normalizeDaemonBase, restoreHosts, restore
 import { Markdown } from "../../src/ui/Markdown.tsx";
 import { LANG_KEY, loadLang, onLangChange, t, type Key, type LangSetting } from "../../src/i18n.ts";
 import { altLabel, isAlt, sendLabel } from "../../src/keys.ts";
-import { copyText, dispatchLabel, modeLabel, orderedSessions, pasteHint, projectName, relativeTime, statusOf, surfaceTag, waitLabel } from "../../src/ui/labels.ts";
+import { copyText, dispatchLabel, lastPromptLine, modeLabel, orderedSessions, pasteHint, projectName, relativeTime, sessionMeta, sessionTitle, statusOf, surfaceTag, waitLabel, waitNote } from "../../src/ui/labels.ts";
 
 type Conn = "loading" | "ok" | "unpaired" | "disconnected";
 type Tab = "sessions" | "history" | "settings";
@@ -65,11 +65,13 @@ function Sessions({ snap }: { snap: SessionSnapshot | null }) {
             <th>PROJECT</th>
           </tr>
         </thead>
-        <tbody>
-          {sessions.map((s) => {
-            const st = statusOf(s);
-            return (
-              <tr key={s.key} className={s.dispatchable ? "" : "off"} title={s.title ? `${s.title}\n${s.cwd}` : s.cwd}>
+        {sessions.map((s) => {
+          const st = statusOf(s);
+          const last = lastPromptLine(s);
+          const meta = sessionMeta(s);
+          return (
+            <tbody key={s.key} className={s.dispatchable ? "" : "off"} title={sessionTitle(s)}>
+              <tr>
                 <td>
                   {s.name}
                   {surfaceTag(s) && <span className="surface">{surfaceTag(s)}</span>}
@@ -78,9 +80,20 @@ function Sessions({ snap }: { snap: SessionSnapshot | null }) {
                 <td className="dim">{relativeTime(s.startedAt)}</td>
                 <td className="dim">{projectName(s.git?.root ?? s.cwd)}</td>
               </tr>
-            );
-          })}
-        </tbody>
+              {/* 이름만으로는 어느 세션인지 모를 때가 많다: 마지막으로 시킨 말 + 모델 effort · tmux 위치 */}
+              {(last || meta) && (
+                <tr className="sub">
+                  <td colSpan={4}>
+                    <div>
+                      {last && <span className="last">❯ {last}</span>}
+                      {meta && <span className="id">{meta}</span>}
+                    </div>
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          );
+        })}
       </table>
       <footer>
         {sessions.length} sessions · {sendable} sendable{snap && !snap.tmuxRunning ? " · tmux off" : ""}
@@ -241,6 +254,7 @@ function History({ items, onSent, snap }: { items: RequestInfo[]; onSent(): void
               </span>
               <span className={`tone-${st.tone}`} title={wait}>
                 {st.label}
+                {waitNote(d) && <span className="dim"> · {waitNote(d)}</span>}
               </span>
               <span className="htext">{r.text}</span>
               <span className="dim">{relativeTime(r.createdAt)}</span>

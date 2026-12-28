@@ -8,6 +8,8 @@ export interface TmuxLike {
   capture(paneId: string): Promise<string | null>;
   paste(paneId: string, text: string, buffer: string): Promise<boolean>;
   enter(paneId: string): Promise<boolean>;
+  /** 스크롤(복사 모드)을 풀어 입력칸으로 돌아온다. 복사 모드가 아니거나 못 풀면 false. */
+  exitScroll(paneId: string): Promise<boolean>;
 }
 
 /** 셸 없이 tmux를 부른다. socket을 주면 `-L socket`(격리된 tmux 서버, 테스트용). */
@@ -43,6 +45,14 @@ export class TmuxDriver implements TmuxLike {
     if (load.code !== 0) return false;
     const paste = await run(this.#bin, this.#args("paste-buffer", "-p", "-d", "-b", buffer, "-t", paneId), { timeoutMs: 3000 });
     return paste.code === 0;
+  }
+
+  async exitScroll(paneId: string): Promise<boolean> {
+    const mode = await run(this.#bin, this.#args("display-message", "-p", "-t", paneId, "#{pane_mode}"), { timeoutMs: 3000 });
+    // 창 고르기(tree-mode)·시계 등 다른 모드는 건드리지 않는다
+    if (mode.code !== 0 || !/^(copy|view)-mode$/.test(mode.stdout.trim())) return false;
+    await run(this.#bin, this.#args("send-keys", "-t", paneId, "-X", "cancel"), { timeoutMs: 3000 });
+    return (await this.paneInfo(paneId))?.inMode === false;
   }
 
   async enter(paneId: string): Promise<boolean> {

@@ -20,9 +20,14 @@ export type DispatchState = z.infer<typeof DispatchState>;
 
 export const FINAL_DISPATCH_STATES: readonly DispatchState[] = ["done", "failed", "cancelled"];
 
-/** 예약(queued) 상태에서 기다리는 이유. */
-/** paste: VS Code 세션 — 프롬프트를 복사해 두었고 사용자가 붙여 넣기를 기다림. */
-export const WaitReason = z.enum(["busy", "waiting", "input", "unknown-screen", "gone", "paste"]);
+/**
+ * 예약(queued) 상태에서 기다리는 이유.
+ * - unknown-screen: 화면에 입력칸이 안 보임(권한 확인·대화상자 등)
+ * - scrolled: 사용자가 tmux 스크롤(복사 모드) 중. 즉시 전달이면 풀고 넣는다
+ * - no-pane: tmux가 그 세션의 창을 안 돌려줌(일시 오류일 수 있어 잠시 기다림)
+ * - paste: VS Code 세션 — 프롬프트를 복사해 두었고 사용자가 붙여 넣기를 기다림
+ */
+export const WaitReason = z.enum(["busy", "waiting", "input", "unknown-screen", "scrolled", "no-pane", "gone", "paste"]);
 export type WaitReason = z.infer<typeof WaitReason>;
 
 export const DispatchMode = z.enum(["wait-idle", "now"]);

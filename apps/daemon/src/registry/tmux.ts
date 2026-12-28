@@ -4,6 +4,7 @@ export type Pane = {
   session: string;
   windowId: string;
   windowIndex: number;
+  paneIndex?: number;
   paneId: string;
   panePid: number;
   command: string;
@@ -25,6 +26,7 @@ const FIELDS = [
   "#{pane_pid}",
   "#{pane_current_command}",
   "#{pane_in_mode}",
+  "#{pane_index}",
   "#{pane_current_path}",
 ] as const;
 
@@ -41,8 +43,8 @@ export function parsePanes(stdout: string): Pane[] {
     if (!line) continue;
     const parts = line.split(SEP);
     if (parts.length < FIELDS.length) continue;
-    const [session, windowId, windowIndex, paneId, panePid, command, inMode, ...pathParts] = parts as [
-      string, string, string, string, string, string, string, ...string[],
+    const [session, windowId, windowIndex, paneId, panePid, command, inMode, paneIndex, ...pathParts] = parts as [
+      string, string, string, string, string, string, string, string, ...string[],
     ];
     const pid = Number(panePid);
     if (!Number.isInteger(pid)) continue;
@@ -50,6 +52,7 @@ export function parsePanes(stdout: string): Pane[] {
       session,
       windowId,
       windowIndex: Number(windowIndex),
+      paneIndex: Number(paneIndex),
       paneId,
       panePid: pid,
       command,

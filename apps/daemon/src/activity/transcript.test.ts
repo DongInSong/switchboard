@@ -30,6 +30,28 @@ describe("parseLine", () => {
     expect(parseLine(user("[Request interrupted by user]", 1, { origin: undefined }))).toMatchObject({ type: "input" });
   });
 
+  it("모델·effort는 마지막 진짜 응답에서, 마지막으로 시킨 말은 도구 호출이 많아도 남는다", () => {
+    const a = emptyActivity();
+    const feed = (line: string) => {
+      const p = parseLine(line);
+      if (p) applyLine(a, p);
+    };
+    const reply = (model: string, extra: object = {}) =>
+      JSON.stringify({ type: "assistant", message: { role: "assistant", model, content: [{ type: "tool_use", name: "Read", input: {} }], stop_reason: "tool_use" }, timestamp: at(2), ...extra });
+    feed(user("스크롤바 여백 고쳐줘", 1));
+    feed(reply("claude-opus-5-6", { effort: "xhigh" }));
+    // Claude Code가 만든 줄과 서브에이전트 줄은 이 세션의 모델이 아니다
+    feed(reply("<synthetic>"));
+    feed(reply("claude-haiku-5-5", { isSidechain: true, effort: "low" }));
+    expect(a).toMatchObject({ model: "claude-opus-5-6", effort: "xhigh" });
+    for (let i = 0; i < 300; i++) feed(reply("claude-opus-5-6", { effort: "xhigh" }));
+    expect(recentPrompts(a)).toEqual([]);
+    expect(a.lastPrompt).toBe("스크롤바 여백 고쳐줘");
+    // effort가 없는 모델로 바꾸면 이전 값이 남지 않는다
+    feed(reply("claude-haiku-5-5"));
+    expect(a).toMatchObject({ model: "claude-haiku-5-5", effort: undefined });
+  });
+
   it("메인 턴 끝: 마지막 응답이 end_turn이고 그 뒤 입력이 없을 때만 (백그라운드 에이전트가 돌아도 입력칸은 빔)", () => {
     const a = emptyActivity();
     const feed = (line: string) => {

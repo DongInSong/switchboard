@@ -15,6 +15,8 @@ export const TmuxLocation = z.object({
   session: z.string(),
   windowId: z.string(),
   windowIndex: z.number().int(),
+  /** 창 안에서의 순서. 화면에 `세션:창.순서`로 보여 준다. */
+  paneIndex: z.number().int().optional(),
   paneId: z.string(),
   paneCommand: z.string(),
   inMode: z.boolean(),
@@ -75,6 +77,11 @@ export const Session = z.object({
   recentFiles: z.array(RecentFile),
   lastAssistantSummary: z.string().optional(),
   lastActivityAt: z.number().optional(),
+  /** 마지막으로 시킨 말. 이름이 비슷하거나 임의로 붙은 세션을 구별하는 데 쓴다. */
+  lastPrompt: z.string().optional(),
+  /** 마지막 응답의 모델 ID(예: claude-opus-5-6)와 effort(예: xhigh). /model로 바꾸면 다음 응답부터 반영된다. */
+  model: z.string().optional(),
+  effort: z.string().optional(),
 });
 export type Session = z.infer<typeof Session>;
 

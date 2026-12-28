@@ -51,7 +51,7 @@ watchFile(control, { interval: 100 }, () => {
   publish();
   setTimeout(() => {
     const reply = ["Received in VS Code.", "", "| File | Change |", "| --- | --- |", "| src/Card.tsx | button color from the header token |"].join("\n");
-    line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: reply }] } });
+    line({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-5-6", content: [{ type: "text", text: reply }], stop_reason: "end_turn" }, effort: "high" });
     status = "idle";
     publish();
   }, 1500);

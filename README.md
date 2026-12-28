@@ -110,7 +110,9 @@ scripts/switchboard claude            # start Claude Code inside tmux (args go t
 - `alt+a` add another element to the same request, even from another page or tab (reference)
 - `alt+l` attach this request to another open request
 - `alt+p` preview the exact prompt
-- `alt+m` delivery for a session that is working: `when done` (wait for its turn to end) or `right away` (it reads it mid-task). The choice is remembered; a permission prompt or half-typed text still waits
+- `alt+m` delivery for a session that is working: `when done` (wait for its turn to end) or `right away` (it reads it mid-task). The choice is remembered; a permission prompt or half-typed text still waits. If the terminal is scrolled up in tmux, `right away` leaves scroll mode first; `when done` waits
+- Each session shows the last thing you asked it, its model and effort, and its tmux pane (`trio:0.2`), so sessions with similar or random names are easy to tell apart
+- A request that can't go in yet says why on its chip (`terminal is scrolled`, `unsent text in the input box`, …)
 - Chips: click to expand the full answer, then write a follow-up (`alt+a`, `alt+m` work there too)
 - Popovers and chips survive reloads and SPA navigation
 

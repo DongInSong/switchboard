@@ -54,6 +54,22 @@ describe("buildSnapshot", () => {
     expect(direct?.tmux).toMatchObject({ session: "sb", paneId: "%8", via: "ancestry" });
   });
 
+  it("shell(턴은 끝났고 백그라운드 셸만 도는 중)은 유휴, 모르는 상태값은 비워 두고 경고", async () => {
+    const snap = await buildSnapshot(
+      deps({
+        agents: [
+          { pid: 1, cwd: "/a", kind: "interactive", startedAt: 1, name: "bg-shell", status: "shell" },
+          { pid: 2, cwd: "/a", kind: "interactive", startedAt: 2, name: "new-status", status: "dreaming" },
+          { pid: 3, cwd: "/a", kind: "interactive", startedAt: 3, name: "old-version" },
+        ],
+        panes: [],
+        procs: [],
+      }),
+    );
+    expect(snap.sessions.map((s) => s.status)).toEqual(["idle", undefined, undefined]);
+    expect(snap.warnings).toEqual(['unknown session status "dreaming"']);
+  });
+
   it("계보로 못 찾으면 레지스트리 파일을 쓰되, procStart가 다르면 믿지 않는다", async () => {
     const world: World = {
       agents: [

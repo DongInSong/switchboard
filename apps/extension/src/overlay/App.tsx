@@ -5,7 +5,7 @@ import { otherMode, useDeliveryMode } from "../delivery.ts";
 import { send } from "../messages.ts";
 import { t } from "../i18n.ts";
 import { altDigit, altLabel, isAlt, sendLabel } from "../keys.ts";
-import { copyText, pasteKey, dispatchLabel, elapsed, isFinal, modeLabel, orderedSessions, pasteHint, primaryLabel, projectName, reasonLabel, sourceShort, statusOf, surfaceTag, waitLabel } from "../ui/labels.ts";
+import { copyText, pasteKey, dispatchLabel, elapsed, isFinal, lastPromptLine, modeLabel, orderedSessions, pasteHint, primaryLabel, projectName, reasonLabel, sessionMeta, sessionTitle, sourceShort, statusOf, surfaceTag, waitLabel, waitNote } from "../ui/labels.ts";
 import type { DraftSummary } from "../drafts.ts";
 import { Markdown } from "../ui/Markdown.tsx";
 import { insideViewport, placeAtPoint } from "./place.ts";
@@ -146,6 +146,19 @@ function Pairing({ onDone }: { onDone(): void }) {
   );
 }
 
+/** 이름만으로는 어느 세션인지 모를 때가 많아 붙이는 둘째 줄: `❯ 마지막으로 시킨 말…   Opus 5.6 xhigh · trio:0.2` */
+function SessionSub({ s }: { s: Session }) {
+  const last = lastPromptLine(s);
+  const meta = sessionMeta(s);
+  if (!last && !meta) return null;
+  return (
+    <span className="sb-sub">
+      {last && <span className="sb-last">❯ {last}</span>}
+      {meta && <span className="sb-id">{meta}</span>}
+    </span>
+  );
+}
+
 /** Claude Code 선택 목록 한 줄: `❯ 1. 이름  상태  근거 · 근거` */
 function SessionRow({ s, selected, index, tags, onPick }: { s: Session; selected: boolean; index?: number; tags: string[]; onPick(): void }) {
   const st = statusOf(s);
@@ -154,17 +167,20 @@ function SessionRow({ s, selected, index, tags, onPick }: { s: Session; selected
       type="button"
       role="option"
       aria-selected={selected}
-      className={`sb-srow${selected ? " is-selected" : ""}`}
+      className={`sb-srow has-sub${selected ? " is-selected" : ""}`}
       disabled={!s.dispatchable}
       onClick={onPick}
-      title={s.title ? `${s.title}\n${s.cwd}` : s.cwd}
+      title={sessionTitle(s)}
     >
-      <span className="sb-cursor">{selected ? "❯" : ""}</span>
-      <span className="sb-idx">{index !== undefined ? `${index + 1}.` : ""}</span>
-      <span className="sb-sname">{s.name}</span>
-      <span className={`sb-status tone-${st.tone}`}>{st.label}</span>
-      {surfaceTag(s) && <span className="sb-surface">{surfaceTag(s)}</span>}
-      <span className="sb-meta">{tags.length ? tags.join(" · ") : projectName(s.git?.root ?? s.cwd)}</span>
+      <span className="sb-line">
+        <span className="sb-cursor">{selected ? "❯" : ""}</span>
+        <span className="sb-idx">{index !== undefined ? `${index + 1}.` : ""}</span>
+        <span className="sb-sname">{s.name}</span>
+        <span className={`sb-status tone-${st.tone}`}>{st.label}</span>
+        {surfaceTag(s) && <span className="sb-surface">{surfaceTag(s)}</span>}
+        <span className="sb-meta">{tags.length ? tags.join(" · ") : projectName(s.git?.root ?? s.cwd)}</span>
+      </span>
+      <SessionSub s={s} />
     </button>
   );
 }
@@ -597,6 +613,11 @@ function Popover({
                 {/* VS Code 세션은 사용자가 붙여 넣으므로 전달 방식이 없다 */}
                 {selected?.delivery !== "vscode" && <ModeKey mode={mode} onToggle={() => setMode(otherMode(mode))} />}
               </div>
+              {selected && !listOpen && (
+                <div className="sb-current-sub" title={sessionTitle(selected)}>
+                  <SessionSub s={selected} />
+                </div>
+              )}
               {listOpen && (
                 <div className="sb-list" role="listbox">
                   {sessions.length > 6 && <input className="sb-filter" placeholder={t("filter")} value={filter} onChange={(e) => setFilter(e.target.value)} />}
@@ -815,6 +836,7 @@ function ChipCard({
       <span className={`sb-status tone-${st.tone}`} title={wait}>
         {st.label}
       </span>
+      {!c.expanded && waitNote(d) && <span className="sb-wait">{waitNote(d)}</span>}
       <span className="sb-time">{chipTime(c)}</span>
     </>
   );

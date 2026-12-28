@@ -4,7 +4,8 @@
 // - 제출하면: 로그 파일에 기록, 대화 기록(JSONL)에 user/assistant 줄, agents 파일 status busy → idle
 // - 작업 중에 제출하면 Claude Code처럼 대기열에 올리고(입력칸은 흐린 안내 문구), 턴이 끝나기 전에 그 턴에 합친다
 //   (대화 기록에 attachment queued_command 줄, 실측 2.1.318 형식)
-// - control 파일 {"dialog":true} 이면 권한 확인 대화상자를 띄우고 status를 waiting으로, {"turnMs":6000}이면 한 턴의 길이
+// - control 파일 {"dialog":true} 이면 권한 확인 대화상자를 띄우고 status를 waiting으로, {"turnMs":6000}이면 한 턴의 길이,
+//   {"shell":true}이면 턴이 끝난 뒤 status를 "shell"로(백그라운드 셸만 도는 중, 실측 2.1.358)
 // 사용: node fake-claude.mjs agents=... claudeDir=... cwd=... log=... control=...
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, watchFile, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -29,7 +30,10 @@ function procStart() {
   }
 }
 let dialog = false;
+let shell = false;
 let turnMs = 2000;
+/** 턴이 돌지 않을 때의 상태. */
+const restStatus = () => (dialog ? "waiting" : shell ? "shell" : "idle");
 /** 작업 중에 제출된 입력(Claude Code 대기열). */
 const queue = [];
 let input = "";
@@ -107,8 +111,8 @@ function submit() {
     }
     const final = absorbed.length ? `${reply}\n\nAlso handled ${absorbed.length} queued message(s).` : reply;
     history.push(`● ${head}`);
-    line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: final }], stop_reason: "end_turn" } });
-    status = dialog ? "waiting" : "idle";
+    line({ type: "assistant", message: { role: "assistant", model: "claude-opus-5-6", content: [{ type: "text", text: final }], stop_reason: "end_turn" }, effort: "xhigh" });
+    status = restStatus();
     publish();
     render();
   }, turnMs);
@@ -155,8 +159,9 @@ if (control) {
     try {
       const c = existsSync(control) ? JSON.parse(readFileSync(control, "utf8")) : {};
       dialog = Boolean(c.dialog);
+      shell = Boolean(c.shell);
       turnMs = Number(c.turnMs) || 2000;
-      if (status !== "busy") status = dialog ? "waiting" : "idle";
+      if (status !== "busy") status = restStatus();
       publish();
       render();
     } catch {

@@ -11,13 +11,15 @@ import type { PaneInfo, TmuxLike } from "./tmux-driver.ts";
  * 승인된 요청을 tmux로 세션 입력칸에 넣는다. 세션별 대기열 하나, 한 번에 하나씩.
  *
  *   queued ──(사전 점검 통과)──▶ delivering ──(제출 확인)──▶ delivered ──(busy)──▶ working ──(idle)──▶ done
- *     │  기다림: busy / waiting / input / unknown-screen / gone             └─ 확인 안 되면 failed (Enter 재전송 안 함)
+ *     │  기다림: busy / waiting / input / unknown-screen / scrolled / no-pane / gone  └─ 확인 안 되면 failed (Enter 재전송 안 함)
  *     └─ cancel ▶ cancelled
  *
  * 전달 방식(mode):
  * - wait-idle(완료 후): 세션이 하던 턴을 끝내고 입력칸이 비면 넣는다.
  * - now(즉시 전달): 작업 중이어도 넣는다. Claude Code가 대기열(회색)에 올렸다가 다음 도구 호출 사이에 턴에 합치거나,
  *   그 전에 턴이 끝나면 새 턴으로 보낸다. 사람이 작업 중에 치는 것과 같다. 권한 확인·치다 만 글이 있으면 여전히 기다린다.
+ *
+ * 상태값(status)은 힌트고, 입력해도 되는지는 화면의 입력칸이 정한다. 처음 보는 상태값이라는 이유로 막지 않는다.
  *
  * 절대 하지 않는 것: 응답 대기(권한 확인·대화상자) 화면이나 사용자가 치다 만 글 위에 입력하기.
  */
@@ -42,11 +44,11 @@ export type DispatcherConfig = {
   waitPollMs: number;
   /** 예약 상태 최대 대기. */
   queueTimeoutMs: number;
-  /** 세션이 사라진 채로 버티는 시간. */
+  /** 세션이나 tmux 창이 안 보이는 채로 버티는 시간. */
   goneGraceMs: number;
   /** 작업 추적 최대 시간. */
   workTimeoutMs: number;
-  /** 즉시 전달: 유휴가 보여도 마커 입력의 턴이 기록에서 끝난 걸 확인할 때까지 기다리는 최대 시간. */
+  /** 유휴가 보여도 이 요청의 턴이 기록에서 끝난 걸 확인할 때까지 기다리는 최대 시간. */
   settleGraceMs: number;
   /** VS Code 세션: 사용자가 붙여 넣기를 기다리는 최대 시간. */
   pasteTimeoutMs: number;
@@ -84,7 +86,15 @@ export type DispatcherDeps = {
   openSession?: (s: Session) => Promise<boolean>;
 };
 
-type Preflight = { ok: true; session: Session; pane: PaneInfo } | { ok: false; wait: WaitReason } | { ok: false; fail: string };
+type Preflight =
+  | { ok: true; session: Session; pane: PaneInfo }
+  /** giveUp: 일시적일 수 있는 문제. goneGraceMs 넘게 이어지면 이 문구로 실패한다. */
+  | { ok: false; wait: WaitReason; giveUp?: Key }
+  | { ok: false; fail: string };
+
+const GONE = { ok: false, wait: "gone", giveUp: "dsp.gone" } as const;
+/** tmux가 세션·창 정보를 한 번 못 준 것만으로 요청을 버리지 않는다(실제로 8초 뒤 정상이었던 적이 있음). */
+const NO_PANE = { ok: false, wait: "no-pane", giveUp: "dsp.notDispatchable" } as const;
 
 const SUMMARY_MAX = 300;
 const REPLY_MAX = 64 * 1024;
@@ -215,45 +225,64 @@ export class Dispatcher {
 
   async #preflight(d: Dispatch, snap: SessionSnapshot | null): Promise<Preflight> {
     const s = this.#findSession(d.sessionKey, snap);
-    if (!s || s.pid === undefined) return { ok: false, wait: "gone" };
-    if (!s.dispatchable || !s.tmux) return { ok: false, fail: this.#t(d.requestId, "dsp.notDispatchable") };
+    if (!s || s.pid === undefined) return GONE;
+    if (s.notDispatchableReason === "background") return { ok: false, fail: this.#t(d.requestId, "dsp.notDispatchable") };
     const stat = await this.#d.readStat(s.pid);
-    if (!stat || (s.procStart && stat.startTime !== s.procStart)) return { ok: false, wait: "gone" };
+    if (!stat || (s.procStart && stat.startTime !== s.procStart)) return GONE;
+    if (!s.dispatchable || !s.tmux) return NO_PANE;
     if (s.status === "waiting") return { ok: false, wait: "waiting" };
-    if (s.status === "busy" && d.mode === "wait-idle" && !(await this.#onlyBackground(s))) return { ok: false, wait: "busy" };
-    if (s.status === undefined) return { ok: false, wait: "unknown-screen" };
+    if (d.mode === "wait-idle" && s.status !== "idle" && (await this.#midTurn(s))) return { ok: false, wait: "busy" };
     const pane = await this.#d.tmux.paneInfo(s.tmux.paneId);
-    if (!pane || pane.dead) return { ok: false, wait: "gone" };
+    if (!pane) return NO_PANE;
+    if (pane.dead) return GONE;
     // pane이 정말 이 세션의 것인지 다시 확인(pane 번호 재사용 대비)
     const chain = await ancestry(s.pid, this.#d.readStat);
-    if (!chain.some((p) => p.pid === pane.panePid)) return { ok: false, fail: this.#t(d.requestId, "dsp.paneMismatch") };
-    if (pane.inMode) return { ok: false, wait: "unknown-screen" };
-    const screen = await this.#d.tmux.capture(pane.paneId);
-    if (screen === null) return { ok: false, wait: "gone" };
-    const box = readInputBox(screen);
-    if (box.state === "unknown") return { ok: false, wait: "unknown-screen" };
-    if (box.state === "text") return { ok: false, wait: "input" };
+    if (!chain.some((p) => p.pid === pane.panePid)) return { ok: false, wait: "no-pane", giveUp: "dsp.paneMismatch" };
+    // 스크롤 중이어도 capture-pane은 그 아래 실제 화면을 준다
+    const blocked = await this.#inputBlocked(pane.paneId);
+    if (blocked) return blocked;
+    if (pane.inMode) {
+      // 스크롤 중에는 Enter가 tmux로 가 버린다. 즉시 전달이면 풀고 넣고(보던 위치는 맨 아래로), 완료 후면 다 볼 때까지 기다린다.
+      if (d.mode !== "now" || !(await this.#d.tmux.exitScroll(pane.paneId))) return { ok: false, wait: "scrolled" };
+      const again = await this.#inputBlocked(pane.paneId);
+      if (again) return again;
+    }
     return { ok: true, session: s, pane };
   }
 
+  /** 입력칸이 보이고 비어 있으면 null, 아니면 기다릴 이유. */
+  async #inputBlocked(paneId: string): Promise<Extract<Preflight, { wait: WaitReason }> | null> {
+    const screen = await this.#d.tmux.capture(paneId);
+    if (screen === null) return NO_PANE;
+    const box = readInputBox(screen);
+    if (box.state === "unknown") return { ok: false, wait: "unknown-screen" };
+    return box.state === "text" ? { ok: false, wait: "input" } : null;
+  }
+
   /**
-   * 레지스트리는 busy인데 메인 턴은 끝난 경우(백그라운드 에이전트만 도는 중, 실측 2.1.317): 사람이 쳐도 되는 상태이므로 보낸다.
+   * 메인 턴이 도는 중인지(상태가 유휴로 확실하지 않을 때).
+   * 레지스트리는 busy인데 메인 턴은 끝난 경우(백그라운드 에이전트만 도는 중, 실측 2.1.317)는 사람이 쳐도 되는 상태이므로 아니다.
    * 대화 기록에서 턴이 끝났고(end_turn 뒤 입력 없음), 그 끝이 이 세션에 마지막으로 넣은 요청보다 뒤여야 한다
    * (방금 넣은 요청이 아직 기록에 안 잡혔을 때 다음 요청을 겹쳐 넣지 않게).
    */
-  async #onlyBackground(s: Session): Promise<boolean> {
-    if (!s.sessionId) return false;
-    const a = await this.#d.activity.get(s.sessionId, s.cwd).catch(() => null);
-    if (a?.turnEndedAt === undefined) return false;
+  async #midTurn(s: Session): Promise<boolean> {
+    const a = s.sessionId ? await this.#d.activity.get(s.sessionId, s.cwd).catch(() => null) : null;
+    // 처음 보는 상태값이고 기록도 없으면 도는 중이라는 근거가 없다. 입력칸으로 판단한다.
+    if (s.status === undefined && (!a || a.events.length === 0)) return false;
+    if (a?.turnEndedAt === undefined) return true;
     const lastIn = Math.max(0, ...this.#d.store.activeDispatches().flatMap((x) => (x.sessionKey === s.key && x.deliveredAt ? [x.deliveredAt] : [])));
-    return a.turnEndedAt > lastIn;
+    return a.turnEndedAt <= lastIn;
   }
 
-  /** 마커 입력의 턴이 기록에서 끝났는지. 기록을 못 읽으면 막지 않는다. */
-  async #settled(sessionId: string, cwd: string, marker: string): Promise<boolean> {
-    const a = await this.#d.activity.get(sessionId, cwd).catch(() => null);
+  /**
+   * 이 요청의 턴이 기록에서 끝났는지. 기록을 못 읽으면 막지 않는다.
+   * 턴이 길어 마커가 이벤트 상한에서 밀려났으면 전달 뒤에 끝난 턴으로 본다. 즉시 전달은 그 끝이 앞 턴의 것일 수 있어 마커를 꼭 본다.
+   */
+  async #settled(s: Session & { sessionId: string }, d: Dispatch): Promise<boolean> {
+    const a = await this.#d.activity.get(s.sessionId, s.cwd).catch(() => null);
     if (!a) return true;
-    return hasPrompt(a, marker) && a.turnEndedAt !== undefined;
+    if (a.turnEndedAt === undefined) return false;
+    return hasPrompt(a, d.marker) || (d.mode !== "now" && a.turnEndedAt > (d.deliveredAt ?? Number.POSITIVE_INFINITY));
   }
 
   async #reply(sessionId: string, cwd: string, marker: string): Promise<string | undefined> {
@@ -292,16 +321,20 @@ export class Dispatcher {
         this.#update(id, { state: "failed", error: pre.fail, finishedAt: this.#now(), waitReason: null });
         return;
       }
-      if (pre.wait === "gone") {
+      if (pre.giveUp) {
         goneSince ??= this.#now();
         if (this.#now() - goneSince > this.#c.goneGraceMs) {
-          this.#update(id, { state: "failed", error: this.#t(d.requestId, "dsp.gone"), finishedAt: this.#now(), waitReason: null });
+          this.#update(id, { state: "failed", error: this.#t(d.requestId, pre.giveUp), finishedAt: this.#now(), waitReason: null });
           return;
         }
       } else goneSince = null;
       if (d.waitReason !== pre.wait) this.#update(id, { waitReason: pre.wait });
       // 기다리는 동안 뒤에 즉시 전달이 들어오면 먼저 보내게 비켜 준다(이 요청은 대기열에 그대로 남는다)
       if (d.mode !== "now" && this.#d.store.hasQueuedNow(d.sessionKey)) return;
+      // 뒤에 줄 선 요청도 같은 이유로 못 들어간다. 이유 없이 "전달"로만 보이지 않게 함께 적는다.
+      for (const q of this.#d.store.activeDispatches()) {
+        if (q.id !== id && q.sessionKey === d.sessionKey && q.state === "queued" && q.waitReason !== pre.wait) this.#update(q.id, { waitReason: pre.wait });
+      }
       await this.#waitForChange(this.#c.waitPollMs);
     }
   }
@@ -396,7 +429,10 @@ export class Dispatcher {
     }
   }
 
-  /** 전달 뒤 작업이 끝날 때까지 지켜본다(busy → idle). */
+  /**
+   * 전달 뒤 작업이 끝날 때까지 지켜본다.
+   * 작업 중(백그라운드 에이전트 포함: 결과가 오면 이어서 답한다)이 아니고, 대화 기록에서 이 요청의 턴이 끝났으면 완료.
+   */
   async #track(id: number): Promise<void> {
     if (this.#tracking.has(id)) return;
     this.#tracking.add(id);
@@ -426,12 +462,14 @@ export class Dispatcher {
             sawBusy = true;
             idleSince = null;
             if (d.state !== "working") this.#update(id, { state: "working" });
-          } else if (s.status === "idle" && (sawBusy || this.#now() - (d.deliveredAt ?? start) > 5000)) {
-            // 즉시 전달: 앞 턴이 끝나고 대기열의 이 요청이 새 턴으로 들어가기 전에 잠깐(실측 ~30ms) 유휴가 보인다.
-            // 마커 입력이 기록에 잡히고 그 뒤 턴이 끝난 걸 봐야 완료(못 보면 settleGraceMs 뒤 그대로 완료).
-            if (d.mode === "now" && s.sessionId) {
+          } else if (sawBusy || this.#now() - (d.deliveredAt ?? start) > 5000) {
+            // 유휴만으로는 모자라다: 막 넣은 요청의 턴이 아직 시작 전이거나, 즉시 전달이 새 턴으로 들어가기 전(실측 ~30ms)에도 유휴가 보인다.
+            // 기록에서 이 요청의 턴이 끝난 걸 봐야 완료. 유휴인데 끝내 못 보면(중단된 턴 등) settleGraceMs 뒤 그대로 완료.
+            // 처음 보는 상태값이면 기록만 믿고 계속 기다린다.
+            if (s.sessionId) {
               idleSince ??= this.#now();
-              if (this.#now() - idleSince < this.#c.settleGraceMs && !(await this.#settled(s.sessionId, s.cwd, d.marker))) {
+              const waited = s.status === "idle" && this.#now() - idleSince >= this.#c.settleGraceMs;
+              if (!waited && !(await this.#settled({ ...s, sessionId: s.sessionId }, d))) {
                 await this.#waitForChange(Math.min(this.#c.waitPollMs, 500));
                 continue;
               }

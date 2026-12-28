@@ -31,6 +31,11 @@ export type Activity = {
    * 백그라운드 에이전트가 도는 동안 레지스트리는 계속 busy라서, 입력칸이 정말 비었는지는 이걸로 가린다.
    */
   turnEndedAt: number | undefined;
+  /** 마지막으로 시킨 말. events와 달리 도구 호출이 많아도 밀려나지 않는다. */
+  lastPrompt: string | undefined;
+  /** 마지막 메인 응답의 모델 ID와 effort. */
+  model: string | undefined;
+  effort: string | undefined;
   /** 이 기록에 origin이 "human"인 프롬프트가 있었는지. 있으면 origin 없는 user 줄은 사람이 친 게 아니다. */
   humanOrigin: boolean;
 };
@@ -55,7 +60,7 @@ export type ParsedLine =
   | { type: "queued"; text: string; at: number }
   /** 사람이 친 프롬프트가 아닌 메인 입력(도구 결과, 에이전트 완료 알림, 명령 출력 등). 턴이 이어진다는 뜻으로만 쓴다. */
   | { type: "input"; at: number }
-  | { type: "assistant"; texts: string[]; files: RecentFile[]; at: number; blocks: ("text" | "tool")[]; stop: string | null };
+  | { type: "assistant"; texts: string[]; files: RecentFile[]; at: number; blocks: ("text" | "tool")[]; stop: string | null; model?: string; effort?: string };
 
 /**
  * 다른 세션·에이전트가 보낸 메시지. 실측(2.1.317): 백그라운드 에이전트 완료가 origin 없이
@@ -124,7 +129,10 @@ export function parseLine(line: string): ParsedLine | null {
     }
     // 생각만 든 줄도 stop_reason을 실어 온다(턴 끝 판단용)
     const stop = typeof message.stop_reason === "string" ? message.stop_reason : null;
-    return { type: "assistant", texts, files, at, blocks, stop };
+    // "<synthetic>"은 모델 응답이 아니라 Claude Code가 만든 줄(실측 2.1.358)
+    const model = typeof message.model === "string" && !message.model.startsWith("<") ? { model: message.model } : {};
+    const effort = "model" in model && typeof d.effort === "string" ? { effort: d.effort } : {};
+    return { type: "assistant", texts, files, at, blocks, stop, ...model, ...effort };
   }
   return null;
 }
@@ -145,7 +153,7 @@ function parseQueued(a: Loose | null, at: number): ParsedLine | null {
 }
 
 export function emptyActivity(): Activity {
-  return { title: undefined, events: [], files: [], lastActivityAt: undefined, turnEndedAt: undefined, humanOrigin: false };
+  return { title: undefined, events: [], files: [], lastActivityAt: undefined, turnEndedAt: undefined, lastPrompt: undefined, model: undefined, effort: undefined, humanOrigin: false };
 }
 
 export function applyLine(a: Activity, p: ParsedLine, maxEvents = MAX_EVENTS): void {
@@ -166,7 +174,12 @@ export function applyLine(a: Activity, p: ParsedLine, maxEvents = MAX_EVENTS): v
   if (p.type === "prompt" || p.type === "queued") {
     a.turnEndedAt = undefined;
     a.events.push({ kind: p.type, text: p.text, at: p.at });
+    a.lastPrompt = p.text;
   } else {
+    if (p.model) {
+      a.model = p.model;
+      a.effort = p.effort;
+    }
     a.turnEndedAt = p.stop !== null && TURN_END.has(p.stop) ? p.at || Date.now() : undefined;
     let ti = 0;
     for (const b of p.blocks) {
@@ -403,6 +416,9 @@ export class ActivityTracker {
     };
     if (a.title) out.title = a.title;
     if (lastAssistant) out.lastAssistantSummary = lastAssistant.text.length > 600 ? `${lastAssistant.text.slice(0, 599)}…` : lastAssistant.text;
+    if (a.lastPrompt) out.lastPrompt = a.lastPrompt.length > 300 ? `${a.lastPrompt.slice(0, 299)}…` : a.lastPrompt;
+    if (a.model) out.model = a.model;
+    if (a.effort) out.effort = a.effort;
     if (a.lastActivityAt) out.lastActivityAt = a.lastActivityAt;
     return out;
   }

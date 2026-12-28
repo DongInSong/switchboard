@@ -59,8 +59,12 @@ col.c-age { width: calc(5ch + 24px); }
 col.c-project { width: 26%; }
 th { text-align: left; font-weight: 400; color: var(--dim); padding: 6px 12px 2px; }
 td { padding: 4px 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-tbody tr:hover td { background: var(--surface); }
-tr.off td { color: var(--dim); }
+tbody:hover td { background: var(--surface); }
+tbody.off td { color: var(--dim); }
+tr.sub td { padding-top: 0; padding-bottom: 6px; color: var(--dim); }
+tr.sub div { display: flex; gap: 12px; }
+tr.sub .last { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+tr.sub .id { flex: none; margin-left: auto; }
 footer { padding: 12px; color: var(--dim); }
 
 /* 블록·줄 */
@@ -119,7 +123,7 @@ input:focus { border-bottom-color: var(--accent); }
 .md table { width: auto; table-layout: auto; margin: 0; font: 12px/18px var(--mono); }
 .md th, .md td { padding: 2px 8px; border: 1px solid var(--faint); white-space: normal; overflow: visible; vertical-align: top; color: var(--fg); }
 .md th { background: var(--surface); font-weight: 700; white-space: nowrap; }
-.md tbody tr:hover td { background: transparent; }
+.md tbody:hover td { background: transparent; }
 .hdetail details { margin-left: calc(2ch + 8px); }
 .hdetail details pre { margin-left: 0; }
 .hdetail summary { cursor: pointer; }

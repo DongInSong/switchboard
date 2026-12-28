@@ -134,7 +134,7 @@ async function main() {
     await panel.locator("input").fill(`${code[1]} ${code[2]}`);
     await panel.getByRole("button", { name: "확인" }).click();
     await panel.locator("table").waitFor({ timeout: 10000 });
-    check("페어링 후 세션 표 (tmux 세션 + VS Code 세션)", (await panel.locator("tbody tr").count()) === 2);
+    check("페어링 후 세션 표 (tmux 세션 + VS Code 세션)", (await panel.locator("tbody").count()) === 2);
 
     const page = await context.newPage();
     await page.goto(FIXTURE);
@@ -174,6 +174,7 @@ async function main() {
     await sessionLine.click();
     await page.locator("switchboard-ui .sb-list").waitFor();
     await sleep(4000);
+    if (artifacts) await page.screenshot({ path: join(artifacts, "popover-list.png") });
     check("펼친 세션 목록이 저절로 안 닫힘", (await page.locator("switchboard-ui .sb-list").count()) === 1);
     // 다크 테마 사이트(color-scheme: dark)에서도 목록 스크롤바는 패널 테마를 따른다
     const schemeOf = () => page.evaluate(() => getComputedStyle(document.querySelector("switchboard-ui").shadowRoot.querySelector(".sb-list")).colorScheme);
@@ -725,6 +726,63 @@ async function main() {
     await chipQ.locator(".sb-follow").press("Escape");
     writeFileSync(control, JSON.stringify({ dialog: false }));
 
+    // ---- 9c. 전달이 막히던 상황들(완료 후): 백그라운드 셸만 도는 세션, tmux 스크롤 중
+    writeFileSync(control, JSON.stringify({ dialog: false, shell: true }));
+    await waitFor(() => fakeStatus() === "shell", 5000);
+    // 새 칩이 뜨기 전에 앞 칩을 보지 않게 번호로 찾는다
+    const chipOf = (id) => page.locator("switchboard-ui .sb-chip", { hasText: `#${id}fake-e2e` });
+    let nextId = Number(idOf(fakeEntries().at(-1)));
+    const sendText = async (text) => {
+      const pop = await openPop(text);
+      const sub = (await pop.locator(".sb-current-sub").textContent().catch(() => "")) ?? "";
+      const btn = (await pop.locator(".sb-send").textContent()) ?? "";
+      if (artifacts) await page.screenshot({ path: join(artifacts, `popover-${text.length}.png`) });
+      await pop.locator(".sb-text").press("Control+Enter");
+      const chip = chipOf(++nextId);
+      await chip.waitFor({ timeout: 5000 });
+      return { sub, btn, chip };
+    };
+    const shBefore = fakeEntries().length;
+    const sh = await sendText("셸 도는 중에 보냄");
+    check("세션 둘째 줄: 마지막으로 시킨 말 + 모델 effort · tmux 위치", /❯ #\d+ /.test(sh.sub) && sh.sub.includes("Opus 5.6 xhigh · e2e:0.0"), sh.sub);
+    const shStates = new Set();
+    await waitFor(async () => {
+      const txt = (await sh.chip.textContent()) ?? "";
+      for (const x of ["예약", "작업 중", "완료"]) if (txt.includes(x)) shStates.add(x);
+      return txt.includes("완료");
+    }, 15000, 50).catch(() => null);
+    check("백그라운드 셸만 도는 세션: 유휴로 보고 바로 전달 → 완료", sh.btn.includes("보내기") && fakeEntries().length === shBefore + 1 && shStates.has("완료") && !shStates.has("예약") && fakeStatus() === "shell", `${[...shStates].join(" → ")} / status ${fakeStatus()}`);
+
+    const inMode = () => tmux("display-message", "-p", "-t", "e2e", "#{pane_in_mode}").trim();
+    tmux("copy-mode", "-t", "e2e");
+    const sc = (await sendText("스크롤 중에 보냄(완료 후)")).chip;
+    await waitFor(async () => ((await sc.textContent()) ?? "").includes("터미널 스크롤 중"), 8000).catch(() => null);
+    const scrollChip = (await sc.textContent()) ?? "";
+    if (artifacts) await page.screenshot({ path: join(artifacts, "chip-scrolled.png") });
+    check("완료 후 + 스크롤 중: 이유를 칩에 보이고 스크롤은 그대로", scrollChip.includes("예약") && scrollChip.includes("터미널 스크롤 중") && inMode() === "1" && fakeEntries().length === shBefore + 1, scrollChip);
+    tmux("send-keys", "-t", "e2e", "-X", "cancel");
+    await waitFor(async () => ((await sc.textContent()) ?? "").includes("완료"), 15000).catch(() => null);
+    check("스크롤을 풀면 전달", fakeEntries().length === shBefore + 2);
+
+    tmux("copy-mode", "-t", "e2e");
+    const popS = await openPop("스크롤 중 즉시 전달");
+    await popS.locator(".sb-text").press("Alt+m");
+    await popS.locator(".sb-text").press("Control+Enter");
+    await waitFor(() => fakeEntries().length === shBefore + 3, 8000).catch(() => null);
+    check("즉시 전달 + 스크롤 중: 스크롤을 풀고 바로 넣음", fakeEntries().length === shBefore + 3 && inMode() === "0", fakeEntries().at(-1)?.text.split("\n")[0]);
+    await waitFor(async () => ((await chipOf(nextId + 1).textContent()) ?? "").includes("완료"), 15000).catch(() => null);
+    // 뒤의 확인들을 위해 기본값으로
+    await panel.evaluate(() => chrome.storage.local.remove("sb:delivery"));
+    writeFileSync(control, JSON.stringify({ dialog: false }));
+    await panel.bringToFront();
+    await panel.getByRole("button", { name: "세션" }).click();
+    const rowText = await waitFor(async () => {
+      const txt = (await panel.locator("tbody", { hasText: "fake-e2e" }).textContent()) ?? "";
+      return txt.includes("Opus 5.6") ? txt : null;
+    }, 8000).catch(() => "");
+    if (artifacts) await panel.screenshot({ path: join(artifacts, "panel-sessions.png") });
+    check("사이드 패널 세션 표에도 둘째 줄", rowText.includes("Opus 5.6 xhigh · e2e:0.0") && rowText.includes("❯ #"), rowText);
+
     // ---- 10. 언어: 설정에서 English → 사이드 패널·페이지 팝업·프롬프트가 영어로
     await panel.bringToFront();
     await panel.getByRole("button", { name: "설정" }).click();
@@ -750,6 +808,12 @@ async function main() {
     if (readme) {
       mkdirSync(readme, { recursive: true });
       await popE.getByRole("button", { name: "close", exact: true }).click();
+      // 세션 둘째 줄(마지막으로 시킨 말)도 영어로 보이게 터미널에서 직접 한 번 시킨다
+      const typed = fakeEntries().length;
+      tmux("send-keys", "-t", "e2e", "-l", "Tighten the card spacing");
+      tmux("send-keys", "-t", "e2e", "Enter");
+      writeFileSync(vsControl, JSON.stringify({ seq: 100, paste: "Align the banner with the header" }));
+      await waitFor(() => fakeEntries().length === typed + 1 && fakeStatus() === "idle", 10000);
       const p3 = await context.newPage();
       await p3.goto(`${FIXTURE}/?readme`);
       await p3.locator(".avatar").waitFor();

@@ -59,19 +59,19 @@ describe("ancestry", () => {
 describe("parsePanes", () => {
   it("탭으로 구분된 list-panes 출력을 읽는다", () => {
     const out = [
-      ["trio", "@1", "0", "%4", "1377", "claude", "0", "/home/u/project"].join("\t"),
-      ["quad", "@0", "2", "%6", "1409", "claude", "1", "/home/u/with\ttab"].join("\t"),
+      ["trio", "@1", "0", "%4", "1377", "claude", "0", "2", "/home/u/project"].join("\t"),
+      ["quad", "@0", "2", "%6", "1409", "claude", "1", "0", "/home/u/with\ttab"].join("\t"),
       "",
     ].join("\n");
     expect(parsePanes(out)).toEqual([
-      { session: "trio", windowId: "@1", windowIndex: 0, paneId: "%4", panePid: 1377, command: "claude", inMode: false, path: "/home/u/project" },
-      { session: "quad", windowId: "@0", windowIndex: 2, paneId: "%6", panePid: 1409, command: "claude", inMode: true, path: "/home/u/with\ttab" },
+      { session: "trio", windowId: "@1", windowIndex: 0, paneIndex: 2, paneId: "%4", panePid: 1377, command: "claude", inMode: false, path: "/home/u/project" },
+      { session: "quad", windowId: "@0", windowIndex: 2, paneIndex: 0, paneId: "%6", panePid: 1409, command: "claude", inMode: true, path: "/home/u/with\ttab" },
     ]);
   });
 
   it("필드가 모자라거나 pid가 숫자가 아니면 건너뛴다", () => {
     expect(parsePanes("trio\t@1\t0\n")).toEqual([]);
-    expect(parsePanes(["a", "@1", "0", "%1", "x", "bash", "0", "/"].join("\t"))).toEqual([]);
+    expect(parsePanes(["a", "@1", "0", "%1", "x", "bash", "0", "0", "/"].join("\t"))).toEqual([]);
   });
 
   it("포맷 문자열은 tmux가 그대로 출력하는 탭을 구분자로 쓴다", () => {

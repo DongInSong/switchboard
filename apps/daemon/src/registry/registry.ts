@@ -50,6 +50,7 @@ function toLocation(pane: Pane, via: TmuxLocation["via"]): TmuxLocation {
     session: pane.session,
     windowId: pane.windowId,
     windowIndex: pane.windowIndex,
+    ...(pane.paneIndex !== undefined ? { paneIndex: pane.paneIndex } : {}),
     paneId: pane.paneId,
     paneCommand: pane.command,
     inMode: pane.inMode,
@@ -94,9 +95,20 @@ function sessionKey(agent: RawAgent): string {
   return `cwd:${agent.cwd}:${agent.startedAt}`;
 }
 
+/**
+ * Claude Code가 적은 상태 → 우리가 쓰는 상태.
+ * "shell"(실측 2.1.143~2.1.358)은 턴이 끝나고 백그라운드 셸만 도는 중이다. 입력칸이 비어 있어 사람이 쳐도 되므로 유휴와 같다.
+ * 모르는 값은 undefined: 막지 않고 Dispatcher가 화면과 대화 기록으로 판단한다.
+ */
+export function parseStatus(raw: string | undefined): Session["status"] {
+  if (raw === "shell") return "idle";
+  const status = SessionStatus.safeParse(raw);
+  return status.success ? status.data : undefined;
+}
+
 async function toSession(agent: RawAgent, panes: readonly Pane[], deps: RegistryDeps): Promise<Session> {
   const kind = agent.kind === "background" ? "background" : "interactive";
-  const status = SessionStatus.safeParse(agent.status);
+  const status = parseStatus(agent.status);
   const bgState = BackgroundState.safeParse(agent.state);
   const git = (await deps.gitInfo(agent.cwd)) ?? undefined;
 
@@ -132,7 +144,7 @@ async function toSession(agent: RawAgent, panes: readonly Pane[], deps: Registry
     startedAt: agent.startedAt,
     pid: agent.pid,
     procStart,
-    status: status.success ? status.data : undefined,
+    status,
     waitingFor: agent.waitingFor,
     backgroundId: agent.id,
     backgroundState: bgState.success ? bgState.data : undefined,
@@ -158,6 +170,9 @@ export async function buildSnapshot(deps: RegistryDeps): Promise<SessionSnapshot
   const warnings = [...agentsRes.warnings];
   if (agentsRes.error) warnings.push(agentsRes.error);
   if (panesRes.error) warnings.push(`tmux: ${panesRes.error}`);
+  // Claude Code 업데이트로 새 상태값이 생기면 알아챌 수 있게 남긴다("shell"을 두 달 가까이 놓쳤음)
+  const unknown = new Set(agentsRes.agents.flatMap((a) => (a.status !== undefined && parseStatus(a.status) === undefined ? [a.status] : [])));
+  for (const u of unknown) warnings.push(`unknown session status "${u}"`);
   const sessions = await Promise.all(agentsRes.agents.map((a) => toSession(a, panesRes.panes, deps)));
   sessions.sort(compareSessions);
   return { sessions, takenAt: Date.now(), tmuxRunning: panesRes.serverRunning, warnings, ...(agentsRes.source ? { source: agentsRes.source } : {}) };

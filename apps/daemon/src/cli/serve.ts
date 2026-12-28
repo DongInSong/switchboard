@@ -103,11 +103,16 @@ export async function start(opts: { port?: number; background?: boolean }, style
 
   registry.on("error", (e) => process.stderr.write(`! registry: ${e.message}\n`));
   let lastSummary = "";
+  let lastWarnings = "";
   registry.on("change", (s) => {
     const sendable = s.sessions.filter((x) => x.dispatchable).length;
     const summary = `sessions ${s.sessions.length} · sendable ${sendable}`;
     if (summary !== lastSummary) process.stdout.write(`${time()}  ${style.dim(summary)}\n`);
     lastSummary = summary;
+    // tmux 조회 실패, 처음 보는 상태값 등. 전달이 막혔을 때 원인을 남긴다.
+    const warnings = s.warnings.join("; ");
+    if (warnings && warnings !== lastWarnings) process.stderr.write(`! ${warnings}\n`);
+    lastWarnings = warnings;
   });
 
   const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port });

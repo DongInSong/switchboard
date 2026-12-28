@@ -21,13 +21,13 @@ export function statusOf(s: Session): { label: string; tone: StatusTone } {
 }
 
 /**
- * 유휴면 보내기, 바쁘거나 응답 대기면 예약. 즉시 전달이면 작업 중이어도 보내기(권한 확인 등 응답 대기는 여전히 예약).
+ * 유휴면 보내기, 바쁘거나 응답 대기면 예약. 즉시 전달이면 응답 대기(권한 확인 등)만 예약.
  * VS Code 세션은 복사(사용자가 붙여 넣음).
  */
 export function primaryLabel(s: Session | undefined, mode: DispatchMode = "wait-idle"): string {
   if (s?.delivery === "vscode") return t("action.copy");
   if (!s || !s.dispatchable || s.status === "idle") return t("action.send");
-  return mode === "now" && s.status === "busy" ? t("action.send") : t("action.queue");
+  return mode === "now" && s.status !== "waiting" ? t("action.send") : t("action.queue");
 }
 
 /** 전달 방식 토글 문구와 툴팁. */
@@ -68,6 +68,31 @@ export const pasteKey = (mac = IS_MAC) => (mac ? "cmd+v" : "ctrl+v");
 export function projectName(path: string): string {
   const parts = path.split("/").filter(Boolean);
   return parts.at(-1) ?? path;
+}
+
+/** 모델 ID → Claude Code 머리줄 표기: "claude-opus-5-6" → "Opus 5.6". 모르는 형식은 그대로. */
+export function modelName(id: string): string {
+  const m = /claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/.exec(id);
+  if (!m) return id;
+  return `${m[1]![0]!.toUpperCase()}${m[1]!.slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
+}
+
+/** 세션을 알아보는 정보: 모델 effort · tmux 위치. "Opus 5.6 xhigh · trio:0.2" (위치는 tmux 표기 세션:창.순서) */
+export function sessionMeta(s: Session): string {
+  const model = s.model ? [modelName(s.model), s.effort].filter(Boolean).join(" ") : "";
+  const place = s.tmux ? `${s.tmux.session}:${s.tmux.windowIndex}${s.tmux.paneIndex !== undefined ? `.${s.tmux.paneIndex}` : ""}` : "";
+  return [model, place].filter(Boolean).join(" · ");
+}
+
+/** 마지막으로 시킨 말의 첫 줄. 스위치보드로 보낸 것은 마커를 번호로 줄인다: "[switchboard #41] 여백" → "#41 여백". */
+export function lastPromptLine(s: Session): string {
+  const line = (s.lastPrompt ?? "").split("\n").find((l) => l.trim()) ?? "";
+  return line.trim().replace(/^\[switchboard (#\d+)\]/, "$1");
+}
+
+/** 세션 줄 툴팁: 줄에서 잘린 것까지 전부. */
+export function sessionTitle(s: Session): string {
+  return [s.title && s.title !== s.name ? `${s.name}\n${s.title}` : s.name, s.cwd, sessionMeta(s), s.lastPrompt ? `❯ ${s.lastPrompt}` : ""].filter(Boolean).join("\n");
 }
 
 /** 보낼 수 있는 세션 먼저, 그 안에서는 시작 순서(데몬이 준 순서 유지). */
@@ -142,17 +167,24 @@ export function dispatchLabel(d: Dispatch | null): { label: string; tone: Dispat
   }
 }
 
-/** 예약 이유(툴팁). */
+/** 예약 이유. */
 const WAIT_KEY: Record<WaitReason, Key> = {
   busy: "wait.busy",
   waiting: "wait.waiting",
   input: "wait.input",
   "unknown-screen": "wait.unknownScreen",
+  scrolled: "wait.scrolled",
+  "no-pane": "wait.noPane",
   gone: "wait.gone",
   paste: "paste.hint",
 };
 
 export const waitLabel = (w: WaitReason) => (w === "paste" ? pasteHint() : t(WAIT_KEY[w]));
+
+/** 상태 문구 옆에 바로 보여 줄 예약 이유. 붙여넣기는 문구가 이미 할 일을 말해 준다. */
+export function waitNote(d: Dispatch | null): string | null {
+  return d?.state === "queued" && d.waitReason && d.waitReason !== "paste" ? waitLabel(d.waitReason) : null;
+}
 
 export function isFinal(d: Dispatch | null): boolean {
   return !d || d.state === "done" || d.state === "failed" || d.state === "cancelled";

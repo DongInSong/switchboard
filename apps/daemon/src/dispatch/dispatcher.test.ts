@@ -49,7 +49,12 @@ describe("readInputBox", () => {
 // ---------------------------------------------------------------- 가짜 세계
 
 class FakeWorld {
-  status: "idle" | "busy" | "waiting" = "idle";
+  /** undefined: Claude Code가 우리가 모르는 상태값을 적음 */
+  status: "idle" | "busy" | "waiting" | undefined = "idle";
+  /** 사용자가 tmux 스크롤(복사 모드) 중 */
+  scrolled = false;
+  /** tmux가 세션의 창을 못 돌려줌 */
+  noPane = false;
   input = "";
   dialog = false;
   pasteWorks = true;
@@ -81,9 +86,10 @@ class FakeWorld {
       startedAt: 1,
       pid: 500,
       procStart: "777",
-      status: this.status,
-      dispatchable: true,
-      tmux: { session: "t", windowId: "@1", windowIndex: 0, paneId: "%4", paneCommand: "claude", inMode: false, via: "ancestry" },
+      ...(this.status ? { status: this.status } : {}),
+      ...(this.noPane
+        ? { dispatchable: false, notDispatchableReason: "no-tmux" as const }
+        : { dispatchable: true, tmux: { session: "t", windowId: "@1", windowIndex: 0, paneId: "%4", paneCommand: "claude", inMode: false, via: "ancestry" as const } }),
       recentPrompts: [],
       recentFiles: [],
     };
@@ -99,7 +105,11 @@ class FakeWorld {
   }
 
   tmux: TmuxLike = {
-    paneInfo: async (id): Promise<PaneInfo | null> => (id === "%4" ? { paneId: "%4", panePid: 400, command: "claude", inMode: false, dead: false } : null),
+    paneInfo: async (id): Promise<PaneInfo | null> => (id === "%4" ? { paneId: "%4", panePid: 400, command: "claude", inMode: this.scrolled, dead: false } : null),
+    exitScroll: async () => {
+      this.scrolled = false;
+      return true;
+    },
     capture: async () => (this.dialog ? "Allow?\n❯ 1. Yes" : screen(this.input)),
     paste: async (_id, text) => {
       if (!this.pasteWorks) return true; // 명령은 성공했지만 화면에 안 들어감
@@ -107,7 +117,7 @@ class FakeWorld {
       return true;
     },
     enter: async () => {
-      if (!this.enterWorks) return true;
+      if (!this.enterWorks || this.scrolled) return true; // 스크롤 중의 Enter는 tmux가 먹는다
       const text = this.input;
       this.input = "";
       this.submitted.push(text);
@@ -413,6 +423,130 @@ describe("Dispatcher", () => {
     });
   });
 
+  describe("처음 보는 상태값(레지스트리 형식이 바뀜): 막지 않고 화면과 기록으로 판단", () => {
+    it("입력칸이 비어 있으면 보내고, 기록에서 턴이 끝나면 완료", async () => {
+      world.status = undefined;
+      world.tmux.enter = async () => {
+        const text = world.input;
+        world.input = "";
+        world.submitted.push(text);
+        world.activity.events.push({ kind: "prompt", text, at: Date.now() });
+        world.activity.turnEndedAt = undefined;
+        return true;
+      };
+      for (const mode of ["now", "wait-idle"] as const) {
+        const id = newRequest("[switchboard #N] a");
+        const d = dispatcher.enqueue(id, world.session(), mode, `[switchboard #${id}]`);
+        await until(() => store.getDispatch(d.id)?.state === "delivered");
+        // 유휴라는 근거가 없으므로 턴이 끝난 기록이 나올 때까지 완료로 치지 않는다
+        store.updateDispatch(d.id, { state: "working", deliveredAt: Date.now() - 6000 });
+        await new Promise((r) => setTimeout(r, 60));
+        expect(store.getDispatch(d.id)?.state).toBe("working");
+        world.activity.events.push({ kind: "assistant", text: "끝", at: Date.now() });
+        world.activity.turnEndedAt = Date.now();
+        await until(() => store.getDispatch(d.id)?.state === "done");
+      }
+      expect(world.submitted).toHaveLength(2);
+    });
+
+    it("완료 후: 기록에서 턴이 도는 중이면 기다린다", async () => {
+      world.status = undefined;
+      world.activity.events.push({ kind: "prompt", text: "직접 시킨 일", at: Date.now() });
+      const id = newRequest("[switchboard #N] a");
+      const d = dispatcher.enqueue(id, world.session(), "wait-idle", `[switchboard #${id}]`);
+      await until(() => store.getDispatch(d.id)?.waitReason === "busy");
+      expect(world.submitted).toEqual([]);
+      world.activity.turnEndedAt = Date.now();
+      await until(() => world.submitted.length === 1);
+    });
+
+    it("화면이 대화상자면 즉시 전달도 입력하지 않는다", async () => {
+      world.status = undefined;
+      world.dialog = true;
+      const id = newRequest("[switchboard #N] a");
+      const d = dispatcher.enqueue(id, world.session(), "now", `[switchboard #${id}]`);
+      await until(() => store.getDispatch(d.id)?.waitReason === "unknown-screen");
+      await new Promise((r) => setTimeout(r, 60));
+      expect(world.submitted).toEqual([]);
+      dispatcher.cancel(d.id);
+    });
+  });
+
+  describe("tmux 스크롤 중", () => {
+    it("즉시 전달은 스크롤을 풀고 넣는다", async () => {
+      world.scrolled = true;
+      const id = newRequest("[switchboard #N] a");
+      const d = dispatcher.enqueue(id, world.session(), "now", `[switchboard #${id}]`);
+      await until(() => store.getDispatch(d.id)?.state === "done");
+      expect(world.scrolled).toBe(false);
+      expect(world.submitted).toHaveLength(1);
+    });
+
+    it("완료 후는 스크롤을 건드리지 않고 기다린다", async () => {
+      world.scrolled = true;
+      const id = newRequest("[switchboard #N] a");
+      const d = dispatcher.enqueue(id, world.session(), "wait-idle", `[switchboard #${id}]`);
+      await until(() => store.getDispatch(d.id)?.waitReason === "scrolled");
+      await new Promise((r) => setTimeout(r, 60));
+      expect(world.scrolled).toBe(true);
+      expect(world.submitted).toEqual([]);
+      world.scrolled = false;
+      await until(() => store.getDispatch(d.id)?.state === "done");
+    });
+
+    it("어차피 못 넣을 상황(치다 만 글)이면 즉시 전달도 스크롤을 풀지 않는다", async () => {
+      world.scrolled = true;
+      world.input = "내가 치던 글";
+      const id = newRequest("[switchboard #N] a");
+      const d = dispatcher.enqueue(id, world.session(), "now", `[switchboard #${id}]`);
+      await until(() => store.getDispatch(d.id)?.waitReason === "input");
+      expect(world.scrolled).toBe(true);
+      dispatcher.cancel(d.id);
+    });
+  });
+
+  describe("tmux가 창을 못 돌려줄 때", () => {
+    it("잠깐이면 기다렸다가 보낸다(#239: 한 번 실패로 요청을 버렸음)", async () => {
+      const s = world.session();
+      world.noPane = true;
+      const id = newRequest("[switchboard #N] a");
+      const d = dispatcher.enqueue(id, s, "now", `[switchboard #${id}]`);
+      await until(() => store.getDispatch(d.id)?.waitReason === "no-pane");
+      world.noPane = false;
+      await until(() => store.getDispatch(d.id)?.state === "done");
+      expect(world.submitted).toHaveLength(1);
+    });
+
+    it("계속되면 이유를 남기고 실패", async () => {
+      const s = world.session();
+      world.noPane = true;
+      const id = newRequest("[switchboard #N] a");
+      const d = dispatcher.enqueue(id, s, "now", `[switchboard #${id}]`);
+      await until(() => store.getDispatch(d.id)?.state === "failed");
+      expect(store.getDispatch(d.id)?.error).toContain("보낼 수 없는 세션");
+    });
+  });
+
+  it("완료 후: 턴이 시작되기 전에 보이는 유휴는 완료가 아니다", async () => {
+    world.tmux.enter = async () => {
+      const text = world.input;
+      world.input = "";
+      world.submitted.push(text);
+      world.activity.events.push({ kind: "prompt", text, at: Date.now() });
+      return true;
+    };
+    const id = newRequest("[switchboard #N] a");
+    const d = dispatcher.enqueue(id, world.session(), "wait-idle", `[switchboard #${id}]`);
+    await until(() => store.getDispatch(d.id)?.state === "delivered");
+    store.updateDispatch(d.id, { deliveredAt: Date.now() - 6000 });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(store.getDispatch(d.id)?.state).toBe("delivered");
+    world.activity.events.push({ kind: "assistant", text: "했습니다.", at: Date.now() });
+    world.activity.turnEndedAt = Date.now();
+    await until(() => store.getDispatch(d.id)?.state === "done");
+    expect(store.getDispatch(d.id)?.summary).toBe("했습니다.");
+  });
+
   it("응답 대기(권한 확인) 중에는 절대 입력하지 않는다", async () => {
     world.setStatus("waiting");
     world.dialog = true;
@@ -481,6 +615,18 @@ describe("Dispatcher", () => {
     const db = dispatcher.enqueue(b, world.session(), "wait-idle", `[switchboard #${b}]`);
     await until(() => store.getDispatch(db.id)?.state === "done" && store.getDispatch(da.id)?.state === "done", 4000);
     expect(world.submitted.map((t) => t.split(" ").slice(2).join(" "))).toEqual(["첫째", "둘째"]);
+  });
+
+  it("앞 요청이 막히면 뒤에 줄 선 요청에도 이유가 보이고, 풀리면 차례로 들어간다", async () => {
+    world.input = "내가 치던 글";
+    const a = newRequest("[switchboard #N] 첫째");
+    const b = newRequest("[switchboard #N] 둘째");
+    const da = dispatcher.enqueue(a, world.session(), "now", `[switchboard #${a}]`);
+    const db = dispatcher.enqueue(b, world.session(), "now", `[switchboard #${b}]`);
+    await until(() => store.getDispatch(da.id)?.waitReason === "input" && store.getDispatch(db.id)?.waitReason === "input");
+    world.input = "";
+    await until(() => store.getDispatch(db.id)?.state === "done" && store.getDispatch(da.id)?.state === "done", 4000);
+    expect(world.submitted).toHaveLength(2);
   });
 
   it("재시작 복구: 입력 도중이던 것은 실패, 예약은 다시 처리", async () => {
